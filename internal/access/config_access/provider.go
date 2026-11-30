@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
@@ -22,15 +23,19 @@ func Register(cfg *sdkconfig.SDKConfig) {
 		return
 	}
 
-	sdkaccess.RegisterProvider(
-		sdkaccess.AccessProviderTypeConfigAPIKey,
-		newProvider(sdkaccess.DefaultAccessProviderName, keys),
-	)
+	registered := newProvider(sdkaccess.DefaultAccessProviderName, keys)
+	if len(cfg.AccessProfiles) > 0 {
+		registered.profiles = accessprofile.For(cfg)
+	}
+	sdkaccess.RegisterProvider(sdkaccess.AccessProviderTypeConfigAPIKey, registered)
 }
 
 type provider struct {
 	name string
 	keys map[string]struct{}
+	// profiles are the access profiles of the snapshot that supplied keys, or nil
+	// when that snapshot has none.
+	profiles *accessprofile.Set
 }
 
 func newProvider(name string, keys []string) *provider {
@@ -90,12 +95,16 @@ func (p *provider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.
 			continue
 		}
 		if _, ok := p.keys[candidate.value]; ok {
+			metadata := map[string]string{
+				"source": candidate.source,
+			}
+			if p.profiles != nil {
+				metadata[accessprofile.MetadataKey] = p.profiles.ForKey(candidate.value).MetadataValue()
+			}
 			return &sdkaccess.Result{
 				Provider:  p.Identifier(),
 				Principal: candidate.value,
-				Metadata: map[string]string{
-					"source": candidate.source,
-				},
+				Metadata:  metadata,
 			}, nil
 		}
 	}
