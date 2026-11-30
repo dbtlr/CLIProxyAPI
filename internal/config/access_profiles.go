@@ -44,6 +44,14 @@ const DefaultAccessProfileName = "default"
 // not a profile still lists it. A profile left with no client API key binds no
 // caller.
 //
+// # Visibility
+//
+// When a config with profiles is loaded, the server logs how many profiles bind how
+// many of the client API keys, and whether the default profile allows every model.
+// A block misspelled outside the access section, such as a mistyped flat setting
+// name, is not a known setting and is not detected. The line is logged only when
+// profiles were loaded, so its absence shows that such a block was not read.
+//
 // # Saving
 //
 // Loading a config, saving it, and loading it again yields the same profiles,
