@@ -99,6 +99,10 @@ type SDKConfig struct {
 	// APIKeys is a list of keys for authenticating clients to this proxy server.
 	APIKeys []string `yaml:"api-keys" json:"api-keys"`
 
+	// AccessProfiles binds client API keys to the public model names they may see,
+	// keyed by profile name. See AccessProfile for the rules.
+	AccessProfiles map[string]AccessProfile `yaml:"access-profiles,omitempty" json:"access-profiles,omitempty"`
+
 	// PassthroughHeaders controls whether upstream response headers are forwarded to downstream clients.
 	// Default is false (disabled).
 	PassthroughHeaders bool `yaml:"passthrough-headers" json:"passthrough-headers"`
