@@ -3,6 +3,7 @@ package accessprofile
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
@@ -18,13 +19,23 @@ var nameMembers = []string{"id", "slug", "name"}
 // Codex entry members that name another model.
 var codexReferenceMembers = []string{"upgrade", "auto_review_model_override"}
 
+// Entry members that hold a reference or lead to one, and the members on the path
+// to the MuseCode background agent model below them.
+var (
+	entryReferenceMembers = append([]string{"metadata"}, codexReferenceMembers...)
+	metadataMembers       = []string{"muse-code"}
+	museCodeMembers       = []string{"background_agent_model"}
+)
+
 // catalogEntry is one entry of a catalog list, as read from the body.
 type catalogEntry struct {
-	list   string
-	raw    string
-	listed string
-	public string
-	named  bool
+	list      string
+	index     int
+	item      ojson.Result
+	listed    string
+	public    string
+	named     bool
+	ambiguous bool
 }
 
 // FilterCatalog removes what p does not allow from a serialized catalog and returns
@@ -42,11 +53,10 @@ func FilterCatalog(p Profile, sourceFormat string, body []byte) ([]byte, error) 
 	if !root.IsObject() {
 		return nil, errors.New("access profile: model catalog is not a JSON object")
 	}
-	if errMembers := checkCatalogMembers(root); errMembers != nil {
-		return nil, errMembers
+	if member := ambiguousMember(root, catalogMembers); member != "" {
+		return nil, fmt.Errorf("access profile: model catalog member %q is ambiguous", member)
 	}
 
-	var lists []string
 	var entries []catalogEntry
 	for _, list := range []string{"data", "models"} {
 		value := root.Get(list)
@@ -56,13 +66,14 @@ func FilterCatalog(p Profile, sourceFormat string, body []byte) ([]byte, error) 
 		if !value.IsArray() {
 			return nil, fmt.Errorf("access profile: model catalog %q is not an array", list)
 		}
-		lists = append(lists, list)
+		index := 0
 		value.ForEach(func(_, item ojson.Result) bool {
-			entries = append(entries, readCatalogEntry(list, item, sourceFormat))
+			entries = append(entries, readCatalogEntry(list, index, item, sourceFormat))
+			index++
 			return true
 		})
 	}
-	if len(lists) == 0 {
+	if !root.Get("data").Exists() && !root.Get("models").Exists() {
 		return nil, errors.New("access profile: model catalog has no data or models array")
 	}
 
@@ -73,29 +84,33 @@ func FilterCatalog(p Profile, sourceFormat string, body []byte) ([]byte, error) 
 		}
 	}
 
-	kept := make(map[string][]string, len(lists))
+	keep := make([]bool, len(entries))
 	var firstListed, lastListed string
-	anyKept := false
-	for _, entry := range entries {
-		if !entry.named || nameCount[entry.public] > 1 || !p.Allows(entry.public) {
+	for i, entry := range entries {
+		keep[i] = entry.named && !entry.ambiguous && nameCount[entry.public] == 1 && p.Allows(entry.public)
+		if !keep[i] {
 			continue
 		}
-		raw, errReferences := filterReferences(p, entry.raw)
-		if errReferences != nil {
-			return nil, errReferences
-		}
-		kept[entry.list] = append(kept[entry.list], raw)
-		if !anyKept {
+		if firstListed == "" {
 			firstListed = entry.listed
-			anyKept = true
 		}
 		lastListed = entry.listed
 	}
 
+	// Edit from the last entry to the first, so an entry's index still holds when it
+	// is edited.
 	doc := ojson.NewDoc(body)
-	for _, list := range lists {
-		if errSet := doc.SetRaw(list, "["+strings.Join(kept[list], ",")+"]"); errSet != nil {
-			return nil, fmt.Errorf("access profile: rewrite model catalog %q: %w", list, errSet)
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		path := entry.list + "." + strconv.Itoa(entry.index)
+		if !keep[i] {
+			if errDelete := doc.Delete(path); errDelete != nil {
+				return nil, fmt.Errorf("access profile: remove model catalog entry %s: %w", path, errDelete)
+			}
+			continue
+		}
+		if errReferences := filterReferences(p, doc, path, entry.item); errReferences != nil {
+			return nil, errReferences
 		}
 	}
 	for member, value := range map[string]string{"first_id": firstListed, "last_id": lastListed} {
@@ -109,36 +124,45 @@ func FilterCatalog(p Profile, sourceFormat string, body []byte) ([]byte, error) 
 	return doc.Bytes(), nil
 }
 
-// checkCatalogMembers rejects a catalog whose list or reference members are written
-// more than once, or in another case, because readers would not agree on them.
-func checkCatalogMembers(root ojson.Result) error {
-	var errMember error
-	seen := make(map[string]bool, len(catalogMembers))
-	root.ForEach(func(key, _ ojson.Result) bool {
+// ambiguousMember returns the first of members that object holds more than once, or
+// under a name that differs only by case, because readers would not agree on it.
+// It returns "" when there is none or object is not an object.
+func ambiguousMember(object ojson.Result, members []string) string {
+	if !object.IsObject() {
+		return ""
+	}
+	ambiguous := ""
+	seen := make(map[string]bool, len(members))
+	object.ForEach(func(key, _ ojson.Result) bool {
 		name := key.String()
 		folded := fold(name)
-		for _, member := range catalogMembers {
+		for _, member := range members {
 			if folded != member {
 				continue
 			}
 			if name != member || seen[member] {
-				errMember = fmt.Errorf("access profile: model catalog member %q is ambiguous", member)
+				ambiguous = member
 				return false
 			}
 			seen[member] = true
 		}
 		return true
 	})
-	return errMember
+	return ambiguous
 }
 
 // readCatalogEntry reads an entry's listed and public names. An entry whose name
-// cannot be determined is returned with named false.
-func readCatalogEntry(list string, item ojson.Result, sourceFormat string) catalogEntry {
-	entry := catalogEntry{list: list, raw: item.Raw}
+// cannot be determined is returned with named false. An entry whose reference
+// members, or members on the path to them, are ambiguous is marked ambiguous.
+func readCatalogEntry(list string, index int, item ojson.Result, sourceFormat string) catalogEntry {
+	entry := catalogEntry{list: list, index: index, item: item}
 	if !item.IsObject() {
 		return entry
 	}
+	metadata := item.Get("metadata")
+	entry.ambiguous = ambiguousMember(item, entryReferenceMembers) != "" ||
+		ambiguousMember(metadata, metadataMembers) != "" ||
+		ambiguousMember(metadata.Get("muse-code"), museCodeMembers) != ""
 	members := make(map[string][]ojson.Result, len(nameMembers))
 	item.ForEach(func(key, value ojson.Result) bool {
 		folded := fold(key.String())
@@ -176,34 +200,23 @@ func readCatalogEntry(list string, item ojson.Result, sourceFormat string) catal
 	return entry
 }
 
-// filterReferences clears the members of a kept entry that name a model p does not
-// allow. It returns raw unchanged when nothing needs clearing.
-func filterReferences(p Profile, raw string) (string, error) {
-	item := ojson.Parse(raw)
-	var doc *ojson.Doc
-	edit := func() *ojson.Doc {
-		if doc == nil {
-			doc = ojson.NewDocString(raw)
-		}
-		return doc
-	}
+// filterReferences clears, in doc, the members of the kept entry item at path that
+// name a model p does not allow.
+func filterReferences(p Profile, doc *ojson.Doc, path string, item ojson.Result) error {
 	for _, member := range codexReferenceMembers {
 		value := item.Get(member)
 		if !value.Exists() || value.Type == ojson.Null || (value.Type == ojson.String && p.Allows(value.String())) {
 			continue
 		}
-		if errSet := edit().SetRaw(member, "null"); errSet != nil {
-			return "", fmt.Errorf("access profile: clear model reference %q: %w", member, errSet)
+		if errSet := doc.SetRaw(path+"."+member, "null"); errSet != nil {
+			return fmt.Errorf("access profile: clear model reference %q: %w", member, errSet)
 		}
 	}
 	const backgroundPath = `metadata.muse-code.background_agent_model`
 	if value := item.Get(backgroundPath); value.Exists() && (value.Type != ojson.String || !p.Allows(value.String())) {
-		if errDelete := edit().Delete(backgroundPath); errDelete != nil {
-			return "", fmt.Errorf("access profile: remove background agent model: %w", errDelete)
+		if errDelete := doc.Delete(path + "." + backgroundPath); errDelete != nil {
+			return fmt.Errorf("access profile: remove background agent model: %w", errDelete)
 		}
 	}
-	if doc == nil {
-		return raw, nil
-	}
-	return doc.String(), nil
+	return nil
 }

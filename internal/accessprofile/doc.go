@@ -110,6 +110,8 @@
 //   - body must be a JSON object. "data" and "models", where present, must be arrays,
 //     and at least one must be present. If not, FilterCatalog returns an error and no
 //     body. The caller must answer with an error, never with the unfiltered catalog.
+//     A body that holds "data", "models", "first_id" or "last_id" more than once,
+//     or under a name that differs only by case, is an error too.
 //   - Entries are read from those arrays and keep their order.
 //   - An entry's listed name is its "id", else its "slug", else its "name". Its public
 //     name is the listed name, except that when sourceFormat is "gemini" a leading
@@ -118,9 +120,9 @@
 //   - An entry is removed when its public name cannot be determined, when p does not
 //     allow it, or when another entry in the same catalog has the same public name.
 //     Two entries with one name cannot be told apart, so neither is shown.
-//   - An entry that has more than one member named "id", "slug" or "name" when case
-//     is ignored is removed, because readers that ignore case would not agree on its
-//     name.
+//   - An entry that has more than one member whose name, ignoring case, is the same
+//     one of "id", "slug" or "name" is removed, because readers that ignore case
+//     would not agree on its name.
 //   - "first_id" and "last_id", where present beside the list, are set to the listed
 //     name of the first and last kept entry, or to an empty string when none is kept.
 //
@@ -135,6 +137,9 @@
 //     value is a string naming a model p allows. A value of any other shape is set to
 //     null too, because its shape is not known here, so a restricted caller may lose
 //     an upgrade hint for a model it is allowed to use.
+//
+// An entry in which one of these members, or a member on the path to it, appears
+// more than once or under a name that differs only by case is removed.
 //
 // # Where it applies
 //

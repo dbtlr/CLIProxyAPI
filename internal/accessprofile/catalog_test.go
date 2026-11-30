@@ -319,3 +319,36 @@ func TestFilterCatalogFirstAndLastSpanBothLists(t *testing.T) {
 		t.Errorf("first_id is only set where present: %s", out)
 	}
 }
+
+func TestFilterCatalogRemovesEntryWithAmbiguousReference(t *testing.T) {
+	for name, entry := range map[string]string{
+		"duplicate upgrade":        `{"slug":"gpt-5","upgrade":null,"upgrade":"hidden-model"}`,
+		"case variant upgrade":     `{"slug":"gpt-5","Upgrade":"hidden-model"}`,
+		"case variant auto review": `{"slug":"gpt-5","AUTO_REVIEW_MODEL_OVERRIDE":"hidden-model"}`,
+		"duplicate background":     `{"id":"gpt-5","metadata":{"muse-code":{"background_agent_model":null,"background_agent_model":"hidden-model"}}}`,
+		"case variant background":  `{"id":"gpt-5","metadata":{"muse-code":{"Background_Agent_Model":"hidden-model"}}}`,
+		"duplicate metadata":       `{"id":"gpt-5","metadata":{},"metadata":{"muse-code":{"background_agent_model":"hidden-model"}}}`,
+		"case variant metadata":    `{"id":"gpt-5","Metadata":{"muse-code":{"background_agent_model":"hidden-model"}}}`,
+		"duplicate muse-code":      `{"id":"gpt-5","metadata":{"muse-code":{},"muse-code":{"background_agent_model":"hidden-model"}}}`,
+		"case variant muse-code":   `{"id":"gpt-5","metadata":{"MUSE-CODE":{"background_agent_model":"hidden-model"}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := []byte(`{"data":[{"id":"gpt-kept"}, ` + entry + ` ],"last_id":"x"}`)
+			out := mustFilter(t, profileOf("gpt-*"), "openai", body)
+			if strings.Contains(string(out), "hidden-model") {
+				t.Fatalf("hidden reference kept: %s", out)
+			}
+			expectNames(t, name, listedNames(out, "data", "id"), []string{"gpt-kept"})
+			if ojson.GetBytes(out, "last_id").String() != "gpt-kept" {
+				t.Errorf("last_id: %s", out)
+			}
+		})
+	}
+}
+
+func TestFilterCatalogRemovesEntryWhoseNameIsNotAString(t *testing.T) {
+	out, err := accessprofile.FilterCatalog(profileOf("*hidden*"), "openai", []byte(`{"data":[{"id":["hidden-model"]}]}`))
+	if err != nil || string(out) != `{"data":[]}` {
+		t.Fatalf("kept: %s %v", out, err)
+	}
+}

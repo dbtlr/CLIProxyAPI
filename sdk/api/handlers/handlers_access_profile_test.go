@@ -2,8 +2,11 @@ package handlers
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/MoeForge/moego/ojson"
@@ -17,11 +20,12 @@ import (
 // accessProfileCatalogHost replaces the model list body, the way a plugin can.
 type accessProfileCatalogHost struct {
 	issue7499InterceptorHost
-	body string
+	body    string
+	headers http.Header
 }
 
 func (h *accessProfileCatalogHost) InterceptResponse(context.Context, pluginapi.ResponseInterceptRequest) pluginapi.ResponseInterceptResponse {
-	return pluginapi.ResponseInterceptResponse{Body: []byte(h.body)}
+	return pluginapi.ResponseInterceptResponse{Body: []byte(h.body), Headers: h.headers}
 }
 
 func accessProfileSnapshot() *sdkconfig.SDKConfig {
@@ -92,5 +96,56 @@ func TestWriteModelListIsByteIdenticalWithoutProfiles(t *testing.T) {
 		if rr.Code != http.StatusOK || rr.Body.String() != string(body) {
 			t.Errorf("%s: %d %q", label, rr.Code, rr.Body.String())
 		}
+	}
+}
+
+func TestWriteModelListRemovesEntryWithDuplicateReferenceFromPlugin(t *testing.T) {
+	metadata := map[string]string{accessprofile.MetadataKey: `["gpt-*"]`}
+	for _, body := range []string{
+		`{"models":[{"slug":"gpt-5","upgrade":null,"upgrade":"secret-hidden-model"}]}`,
+		`{"data":[{"id":"gpt-5","metadata":{"muse-code":{"background_agent_model":null,"background_agent_model":"secret-hidden-model"}}}]}`,
+	} {
+		handler := NewBaseAPIHandlers(accessProfileSnapshot(), nil)
+		handler.SetPluginHost(&accessProfileCatalogHost{body: body})
+		rr := writeModelList(handler, metadata, "", []byte(`{"data":[]}`))
+		if strings.Contains(rr.Body.String(), "secret-hidden-model") {
+			t.Errorf("leak: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+}
+
+func TestWriteModelListDropsPluginContentLengthWhenFiltered(t *testing.T) {
+	pluginBody := `{"object":"list","data":[{"id":"gpt-5"},{"id":"plugin-hidden-model-with-a-long-name"}]}`
+	handler := NewBaseAPIHandlers(accessProfileSnapshot(), nil)
+	handler.SetPluginHost(&accessProfileCatalogHost{
+		body:    pluginBody,
+		headers: http.Header{"Content-Length": []string{strconv.Itoa(len(pluginBody))}},
+	})
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.GET("/v1/models", func(c *gin.Context) {
+		c.Set("userApiKey", "k-codex")
+		c.Set("accessProvider", "config-inline")
+		c.Set("accessMetadata", map[string]string{accessprofile.MetadataKey: `["gpt-*"]`})
+		handler.WriteModelListResponse(c, "openai", []byte(`{"data":[]}`))
+	})
+	server := httptest.NewServer(engine)
+	defer server.Close()
+
+	resp, errGet := http.Get(server.URL + "/v1/models")
+	if errGet != nil {
+		t.Fatalf("get: %v", errGet)
+	}
+	defer func() {
+		if errClose := resp.Body.Close(); errClose != nil {
+			t.Errorf("close: %v", errClose)
+		}
+	}()
+	got, errRead := io.ReadAll(resp.Body)
+	if errRead != nil {
+		t.Fatalf("read body: %v (read %q)", errRead, got)
+	}
+	if string(got) != `{"object":"list","data":[{"id":"gpt-5"}]}` {
+		t.Errorf("body = %s", got)
 	}
 }

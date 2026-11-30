@@ -227,7 +227,8 @@ func (h *Handler) HandleModels(c *gin.Context) {
 	if cfg := h.currentConfig(); cfg != nil {
 		sdkCfg = &cfg.SDKConfig
 	}
-	if body, errMarshal = accessprofile.FilterCatalog(accessprofile.FromGin(c, sdkCfg), "openai", body); errMarshal != nil {
+	body, errFilter := accessprofile.FilterCatalog(accessprofile.FromGin(c, sdkCfg), "openai", body)
+	if errFilter != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "invalid model catalog"})
 		return
 	}

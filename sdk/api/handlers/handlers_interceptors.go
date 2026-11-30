@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"maps"
 	"net/http"
 	"strings"
@@ -809,6 +810,9 @@ func (h *BaseAPIHandler) WriteModelListResponse(c *gin.Context, sourceFormat str
 		lifecycle.complete(pluginapi.RequestCompletionFailed, http.StatusBadGateway, errFilter)
 		c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"message": "Invalid model catalog", "type": "api_error"}})
 		return
+	}
+	if !bytes.Equal(filtered, body) {
+		c.Writer.Header().Del("Content-Length")
 	}
 	body = filtered
 
