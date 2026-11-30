@@ -149,3 +149,28 @@ func TestWriteModelListDropsPluginContentLengthWhenFiltered(t *testing.T) {
 		t.Errorf("body = %s", got)
 	}
 }
+
+// A plugin's Content-Length is left alone when the profile removes nothing.
+func TestWriteModelListKeepsPluginContentLengthWhenUnchanged(t *testing.T) {
+	pluginBody := `{"object":"list","data":[{"id":"gpt-5"}]}`
+	handler := NewBaseAPIHandlers(accessProfileSnapshot(), nil)
+	handler.SetPluginHost(&accessProfileCatalogHost{
+		body:    pluginBody,
+		headers: http.Header{"Content-Length": []string{strconv.Itoa(len(pluginBody))}},
+	})
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	c.Set("userApiKey", "k-codex")
+	c.Set("accessProvider", "config-inline")
+	c.Set("accessMetadata", map[string]string{accessprofile.MetadataKey: `["gpt-*"]`})
+	handler.WriteModelListResponse(c, "openai", []byte(`{"data":[]}`))
+
+	if got := recorder.Header().Get("Content-Length"); got != strconv.Itoa(len(pluginBody)) {
+		t.Errorf("Content-Length = %q, want %d", got, len(pluginBody))
+	}
+	if recorder.Body.String() != pluginBody {
+		t.Errorf("body = %s", recorder.Body.String())
+	}
+}
