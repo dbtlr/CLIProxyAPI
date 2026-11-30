@@ -143,7 +143,7 @@
 //   - The shared model list writer applies it after any plugin has rewritten the
 //     catalog and before a single model's detail is selected from it.
 //   - A handler that writes a catalog or a model's detail without that writer applies
-//     it itself. Today these are the Gemini model detail handler, the path the
+//     it itself. Today these are the two Gemini model detail handlers, the path the
 //     MuseCode model list takes when no shared writer is set, and the exported
 //     Responses model list handler, which no route in this repository mounts.
 //   - The model list injected into Codex requests for spawning agents is filtered per
