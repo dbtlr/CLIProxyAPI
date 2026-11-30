@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	. "github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
@@ -106,6 +107,11 @@ func (h *GeminiAPIHandler) GeminiGetHandler(c *gin.Context) {
 			targetModel = model
 			break
 		}
+	}
+
+	// A model outside the caller's access profile is answered as a missing one.
+	if name, _ := targetModel["name"].(string); targetModel != nil && !accessprofile.FromGin(c, h.CurrentConfig()).Allows(strings.TrimPrefix(name, "models/")) {
+		targetModel = nil
 	}
 
 	if targetModel != nil {

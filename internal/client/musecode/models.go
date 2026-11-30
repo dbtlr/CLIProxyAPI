@@ -8,6 +8,8 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 )
@@ -219,6 +221,14 @@ func (h *Handler) HandleModels(c *gin.Context) {
 
 	if listWriter != nil {
 		listWriter(c, "openai", body)
+		return
+	}
+	var sdkCfg *config.SDKConfig
+	if cfg := h.currentConfig(); cfg != nil {
+		sdkCfg = &cfg.SDKConfig
+	}
+	if body, errMarshal = accessprofile.FilterCatalog(accessprofile.FromGin(c, sdkCfg), "openai", body); errMarshal != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "invalid model catalog"})
 		return
 	}
 	c.Data(http.StatusOK, "application/json; charset=utf-8", body)

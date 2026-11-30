@@ -13,6 +13,7 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
@@ -142,12 +143,12 @@ func TranslateRequestEnvelopeWithCodexMultiAgentV2(ctx context.Context, headers 
 
 // PrepareCodexMultiAgentV2Tools prepares collaboration tool definitions at the
 // Responses API boundary without changing the collaboration namespace.
-func PrepareCodexMultiAgentV2Tools(ctx context.Context, headers http.Header, payload []byte, enabled, homeEnabled bool) ([]byte, bool) {
+func PrepareCodexMultiAgentV2Tools(ctx context.Context, headers http.Header, payload []byte, enabled, homeEnabled bool, profile accessprofile.Profile) ([]byte, bool) {
 	if len(payload) == 0 {
 		return payload, codexMultiAgentV2ClientEnabled(ctx, headers, enabled)
 	}
 	doc := ojson.NewDoc(payload)
-	changed, prepared := prepareCodexMultiAgentV2ToolsDoc(doc, ctx, headers, enabled, homeEnabled)
+	changed, prepared := prepareCodexMultiAgentV2ToolsDoc(doc, ctx, headers, enabled, homeEnabled, profile)
 	if !changed {
 		return payload, prepared
 	}
@@ -155,12 +156,13 @@ func PrepareCodexMultiAgentV2Tools(ctx context.Context, headers http.Header, pay
 }
 
 // PrepareCodexMultiAgentV2ToolsDoc prepares collaboration tool definitions in doc at the
-// Responses API boundary without changing the collaboration namespace.
-func PrepareCodexMultiAgentV2ToolsDoc(doc *ojson.Doc, ctx context.Context, headers http.Header, enabled, homeEnabled bool) (bool, bool) {
-	return prepareCodexMultiAgentV2ToolsDoc(doc, ctx, headers, enabled, homeEnabled)
+// Responses API boundary without changing the collaboration namespace. The model
+// list it injects holds only the models profile allows.
+func PrepareCodexMultiAgentV2ToolsDoc(doc *ojson.Doc, ctx context.Context, headers http.Header, enabled, homeEnabled bool, profile accessprofile.Profile) (bool, bool) {
+	return prepareCodexMultiAgentV2ToolsDoc(doc, ctx, headers, enabled, homeEnabled, profile)
 }
 
-func prepareCodexMultiAgentV2ToolsDoc(doc *ojson.Doc, ctx context.Context, headers http.Header, enabled, homeEnabled bool) (bool, bool) {
+func prepareCodexMultiAgentV2ToolsDoc(doc *ojson.Doc, ctx context.Context, headers http.Header, enabled, homeEnabled bool, profile accessprofile.Profile) (bool, bool) {
 	if !codexMultiAgentV2ClientEnabled(ctx, headers, enabled) {
 		return false, false
 	}
@@ -181,6 +183,7 @@ func prepareCodexMultiAgentV2ToolsDoc(doc *ojson.Doc, ctx context.Context, heade
 	var formattedMarkdown string
 	if len(toolPaths) > 0 {
 		models, formattedMarkdown = codexSpawnAgentModelsAndMarkdownForRequest(ctx, headers, homeEnabled)
+		models, formattedMarkdown = codexSpawnAgentModelsForProfile(profile, models, formattedMarkdown)
 	}
 
 	return rewriteCodexCollaborationToolsDoc(doc, messageToolPaths, toolPaths, models, formattedMarkdown), true
@@ -217,7 +220,8 @@ func optimizeCodexMultiAgentV2RequestDoc(doc *ojson.Doc, ctx context.Context, he
 			changed = true
 		}
 	} else {
-		if toolsChanged, _ := prepareCodexMultiAgentV2ToolsDoc(doc, ctx, headers, cfg.Client.Codex.OptimizeMultiAgentV2, cfg.Home.Enabled); toolsChanged {
+		profile := accessprofile.FromRequest(ctx, &cfg.SDKConfig)
+		if toolsChanged, _ := prepareCodexMultiAgentV2ToolsDoc(doc, ctx, headers, cfg.Client.Codex.OptimizeMultiAgentV2, cfg.Home.Enabled, profile); toolsChanged {
 			changed = true
 		}
 	}

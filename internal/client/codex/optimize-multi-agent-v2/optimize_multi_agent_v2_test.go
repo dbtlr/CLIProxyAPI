@@ -9,6 +9,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	_ "github.com/router-for-me/CLIProxyAPI/v8/internal/translator"
@@ -366,7 +367,7 @@ func TestPrepareCodexMultiAgentV2ToolsOnlyPreparesToolDefinitions(t *testing.T) 
 		]
 	}`)
 	headers := http.Header{"User-Agent": []string{"codex_cli_rs/0.144.1"}}
-	got, prepared := PrepareCodexMultiAgentV2Tools(context.Background(), headers, payload, true, false)
+	got, prepared := PrepareCodexMultiAgentV2Tools(context.Background(), headers, payload, true, false, accessprofile.For(nil).ForKey(""))
 	if !prepared {
 		t.Fatal("Codex CLI request was not marked prepared")
 	}
@@ -1194,7 +1195,7 @@ func BenchmarkPrepareCodexMultiAgentV2Tools(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		PrepareCodexMultiAgentV2Tools(ctx, headers, payload, true, false)
+		PrepareCodexMultiAgentV2Tools(ctx, headers, payload, true, false, accessprofile.For(nil).ForKey(""))
 	}
 }
 
