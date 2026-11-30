@@ -19,6 +19,7 @@ func ParseConfigBytes(data []byte) (*Config, error) {
 	if errHash := parsed.hashManagementSecret(); errHash != nil {
 		return nil, errHash
 	}
+	logAccessProfiles(parsed.docs[0].Content[0], parsed.cfg.APIKeys)
 	parsed.cfg.sanitizeStartupConfig()
 	return parsed.cfg, nil
 }
@@ -58,6 +59,10 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 		err = fmt.Errorf("config payload is empty")
 	}
 	if err == nil {
+		// A broken profiles block is rejected even in optional mode.
+		if errProfiles := validateAccessProfilesNode(docs[0].Content[0]); errProfiles != nil {
+			return nil, errProfiles
+		}
 		err = validateCredentialWeightsNode(docs[0].Content[0])
 	}
 

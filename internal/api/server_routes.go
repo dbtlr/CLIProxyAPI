@@ -13,6 +13,7 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v8/internal/api/handlers/management"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/middleware"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/claude/models"
@@ -1175,8 +1176,14 @@ func (s *Server) handleHomeGeminiModel(c *gin.Context) {
 
 	action := strings.TrimPrefix(c.Param("action"), "/")
 	action = strings.TrimSpace(action)
+	var sdkCfg *config.SDKConfig
+	if cfg := s.getConfig(); cfg != nil {
+		sdkCfg = &cfg.SDKConfig
+	}
+	profile := accessprofile.FromGin(c, sdkCfg)
 	for _, entry := range entries {
-		if homeGeminiModelMatches(entry, action) {
+		// A model outside the caller's access profile is answered as a missing one.
+		if homeGeminiModelMatches(entry, action) && profile.Allows(strings.TrimPrefix(strings.TrimSpace(entry.id), "models/")) {
 			c.JSON(http.StatusOK, formatHomeGeminiModel(entry))
 			return
 		}
