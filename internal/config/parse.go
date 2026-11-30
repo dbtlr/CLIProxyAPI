@@ -58,6 +58,10 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 		err = fmt.Errorf("config payload is empty")
 	}
 	if err == nil {
+		// A broken profiles block is rejected even in optional mode.
+		if errProfiles := validateAccessProfilesNode(docs[0].Content[0]); errProfiles != nil {
+			return nil, errProfiles
+		}
 		err = validateCredentialWeightsNode(docs[0].Content[0])
 	}
 
@@ -154,6 +158,7 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 		return nil, errResolvePluginsDir
 	}
 
+	logAccessProfiles(docs[0].Content[0], cfg.APIKeys)
 	return &startupConfig{cfg: &cfg, docs: docs}, nil
 }
 

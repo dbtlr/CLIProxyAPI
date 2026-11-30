@@ -1,5 +1,13 @@
 package config
 
+import (
+	"fmt"
+	"strings"
+
+	log "github.com/sirupsen/logrus"
+	"gopkg.in/yaml.v3"
+)
+
 // DefaultAccessProfileName is the reserved name of the access profile applied to
 // every caller that no other profile binds, including unauthenticated callers.
 const DefaultAccessProfileName = "default"
@@ -81,4 +89,192 @@ type AccessProfile struct {
 	// anywhere and more than once. A pattern made only of '*' characters allows
 	// every model. An absent or empty list allows no model.
 	Models []string `yaml:"models" json:"models"`
+}
+
+const (
+	accessProfilesFlatKey = "access-profiles"
+	accessSectionKey      = "access"
+	accessProfilesKey     = "profiles"
+	accessAPIKeysKey      = "api-keys"
+	accessProfileModels   = "models"
+)
+
+// accessProfileEntry is one profile of the block as the decoder sees it.
+type accessProfileEntry struct {
+	name    string
+	profile *yaml.Node
+}
+
+// accessProfilesBlock returns the profiles block of a document whose aliases, merge
+// keys and key encodings are already resolved, or nil when it has none. It rejects a
+// document that writes the block under both spellings.
+func accessProfilesBlock(root *yaml.Node) (*yaml.Node, error) {
+	flat := mappingValue(root, accessProfilesFlatKey)
+	nested := mappingValue(mappingValue(root, accessSectionKey), accessProfilesKey)
+	if flat != nil && nested != nil {
+		return nil, fmt.Errorf("access profiles are written as both access.profiles and access-profiles; keep one")
+	}
+	if nested != nil {
+		return nested, nil
+	}
+	return flat, nil
+}
+
+// mappingValue returns the value of a string key in a mapping, or nil.
+func mappingValue(mapping *yaml.Node, key string) *yaml.Node {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if k := mapping.Content[i]; k.Kind == yaml.ScalarNode && k.Value == key {
+			return mapping.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func isYAMLString(node *yaml.Node) bool {
+	return node.Kind == yaml.ScalarNode && (node.ShortTag() == "!!str" || node.ShortTag() == "!!binary")
+}
+
+func isDefaultAccessProfileName(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), DefaultAccessProfileName)
+}
+
+// validateAccessProfilesNode checks the "Errors" rules of AccessProfile on the
+// config document before it is decoded. Messages name profiles and positions only.
+func validateAccessProfilesNode(node *yaml.Node) error {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	block, err := accessProfilesBlock(expandConfigAliases(node))
+	if err != nil || block == nil {
+		return err
+	}
+	if block.ShortTag() == "!!null" {
+		return fmt.Errorf("access profiles must not be null; remove the block to use no profiles")
+	}
+	if block.Kind != yaml.MappingNode {
+		return fmt.Errorf("access profiles must be a mapping of profile names to profiles")
+	}
+	if len(block.Content) == 0 {
+		return fmt.Errorf("access profiles must list at least one profile; remove the block to use no profiles")
+	}
+	var profiles []accessProfileEntry
+	for i := 0; i+1 < len(block.Content); i += 2 {
+		position := i/2 + 1
+		key := block.Content[i]
+		if key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" || strings.TrimSpace(key.Value) == "" {
+			return fmt.Errorf("access profile %d: the name must be a string that is not blank", position)
+		}
+		for _, previous := range profiles {
+			if strings.EqualFold(strings.TrimSpace(previous.name), strings.TrimSpace(key.Value)) {
+				return fmt.Errorf("access profiles %q and %q have the same name", previous.name, key.Value)
+			}
+		}
+		if errProfile := validateAccessProfileNode(key.Value, block.Content[i+1]); errProfile != nil {
+			return errProfile
+		}
+		profiles = append(profiles, accessProfileEntry{name: key.Value, profile: block.Content[i+1]})
+	}
+	owners := make(map[string]string)
+	for _, entry := range profiles {
+		keys := mappingValue(entry.profile, accessAPIKeysKey)
+		if keys == nil {
+			continue
+		}
+		if isDefaultAccessProfileName(entry.name) && len(keys.Content) > 0 {
+			return fmt.Errorf("access profile %q is the default profile and must not list api-keys", entry.name)
+		}
+		for index, item := range keys.Content {
+			apiKey := strings.TrimSpace(configScalarString(item))
+			if owner, ok := owners[apiKey]; ok && owner != entry.name {
+				return fmt.Errorf("access profile %q api-keys entry %d is already listed by access profile %q; a key may be listed by no more than one profile", entry.name, index+1, owner)
+			}
+			owners[apiKey] = entry.name
+		}
+	}
+	return nil
+}
+
+// validateAccessProfileNode checks that one profile holds only lists of strings.
+func validateAccessProfileNode(name string, profile *yaml.Node) error {
+	if profile.Kind != yaml.MappingNode {
+		return fmt.Errorf("access profile %q must be a mapping with api-keys and models", name)
+	}
+	for i := 0; i+1 < len(profile.Content); i += 2 {
+		field := profile.Content[i]
+		if field.Kind != yaml.ScalarNode || (field.Value != accessAPIKeysKey && field.Value != accessProfileModels) {
+			return fmt.Errorf("access profile %q field %d is not api-keys or models", name, i/2+1)
+		}
+		list := profile.Content[i+1]
+		if list.Kind != yaml.SequenceNode {
+			return fmt.Errorf("access profile %q %s must be a list of strings", name, field.Value)
+		}
+		for index, item := range list.Content {
+			if !isYAMLString(item) || strings.TrimSpace(configScalarString(item)) == "" {
+				return fmt.Errorf("access profile %q %s entry %d must be a string that is not blank", name, field.Value, index+1)
+			}
+		}
+	}
+	return nil
+}
+
+// logAccessProfiles logs the "Warnings" and "Visibility" lines of AccessProfile for
+// a config document that passed validateAccessProfilesNode. clientKeys are the
+// client API keys the document decoded to.
+func logAccessProfiles(node *yaml.Node, clientKeys []string) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return
+	}
+	root := expandConfigAliases(node)
+	if access := mappingValue(root, accessSectionKey); access != nil && access.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(access.Content); i += 2 {
+			if setting := access.Content[i].Value; setting != accessAPIKeysKey && setting != accessProfilesKey {
+				log.Warnf("unknown setting access.%s is ignored", setting)
+			}
+		}
+	}
+	block, err := accessProfilesBlock(root)
+	if err != nil || block == nil || block.Kind != yaml.MappingNode {
+		return
+	}
+	known := make(map[string]bool, len(clientKeys))
+	for _, key := range clientKeys {
+		if trimmed := strings.TrimSpace(key); trimmed != "" {
+			known[trimmed] = true
+		}
+	}
+	bound := make(map[string]bool)
+	defaultAllowsAll := true
+	for i := 0; i+1 < len(block.Content); i += 2 {
+		name, profile := block.Content[i].Value, block.Content[i+1]
+		if isDefaultAccessProfileName(name) {
+			defaultAllowsAll = false
+			if models := mappingValue(profile, accessProfileModels); models != nil {
+				for _, item := range models.Content {
+					if pattern := strings.TrimSpace(configScalarString(item)); strings.Trim(pattern, "*") == "" {
+						defaultAllowsAll = true
+					}
+				}
+			}
+		}
+		keys := mappingValue(profile, accessAPIKeysKey)
+		if keys == nil {
+			continue
+		}
+		for index, item := range keys.Content {
+			apiKey := strings.TrimSpace(configScalarString(item))
+			if !known[apiKey] {
+				log.Warnf("access profile %q api-keys entry %d is not a client API key (access.api-keys) and is ignored", name, index+1)
+				continue
+			}
+			bound[apiKey] = true
+		}
+	}
+	defaultScope := "allows every model"
+	if !defaultAllowsAll {
+		defaultScope = "does not allow every model"
+	}
+	log.Infof("access profiles loaded: %d profiles bind %d of %d client API keys; the default profile %s", len(block.Content)/2, len(bound), len(known), defaultScope)
 }
