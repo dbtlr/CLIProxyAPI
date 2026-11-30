@@ -19,17 +19,21 @@ const DefaultAccessProfileName = "default"
 // # Errors
 //
 // A config that breaks any rule below is rejected as a whole: the server refuses to
-// start with it, and a live reload keeps the previous config. The rules are checked
-// on the config document before it is decoded, so a malformed block is reported by
-// these rules and never by a decoder message. No message quotes an API key, a model
+// start with it, and a live reload keeps the previous config.
+//
+// The rules are checked on the config document as the decoder sees it, after YAML
+// aliases, merge keys and key encodings are resolved, and before the document is
+// decoded into settings. A malformed block is therefore reported by these rules and
+// not by a decoder message. No message from these rules quotes an API key, a model
 // pattern, or any other value from the block: it names the profile and the position
-// of the entry.
+// of the entry. A document that is not valid YAML is reported by the loader before
+// these rules run.
 //
 //   - The block is written under one spelling only: access.profiles, or the flat
 //     access-profiles, never both.
-//   - The access section holds only settings the server knows.
-//   - The block is a mapping from profile name to profile. A missing or null block
-//     means no profiles.
+//   - A block that is present is a mapping with at least one profile. A missing block
+//     means no profiles. A block that is null or empty is an error, so a block whose
+//     profiles were all commented out cannot silently remove every restriction.
 //   - A profile name is a string that is not blank, and no two names are the same.
 //   - A profile is a mapping that holds only api-keys and models.
 //   - api-keys and models, where present, are sequences of strings that are not blank.
@@ -38,19 +42,24 @@ const DefaultAccessProfileName = "default"
 //
 // # Warnings
 //
+// These are logged, and the config still loads.
+//
 // An API key a profile lists that is not a client API key (access.api-keys) is
 // ignored, with a warning that names the profile and the position of the entry.
 // Removing a key from the client API keys therefore revokes it at once, whether or
 // not a profile still lists it. A profile left with no client API key binds no
 // caller.
 //
+// A setting under access that the server does not know is ignored, with a warning
+// that names the setting. A misspelled "profiles" is such a setting.
+//
 // # Visibility
 //
 // When a config with profiles is loaded, the server logs how many profiles bind how
 // many of the client API keys, and whether the default profile allows every model.
-// A block misspelled outside the access section, such as a mistyped flat setting
-// name, is not a known setting and is not detected. The line is logged only when
-// profiles were loaded, so its absence shows that such a block was not read.
+// The line is logged only when profiles were loaded, so its absence shows that a
+// misspelled block was not read. A flat setting name mistyped outside the access
+// section is not a known setting and produces no warning.
 //
 // # Saving
 //
@@ -66,7 +75,7 @@ type AccessProfile struct {
 	// are trimmed and case folded. A pattern is compared against the full public
 	// model name, credential prefix included (for example "team/gpt-5"), ignoring
 	// case. '*' matches any run of characters, including none, and may appear
-	// anywhere and more than once. A profile with the pattern "*" allows every
-	// model. An absent or empty list allows no model.
+	// anywhere and more than once. A pattern made only of '*' characters allows
+	// every model. An absent or empty list allows no model.
 	Models []string `yaml:"models" json:"models"`
 }

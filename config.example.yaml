@@ -157,8 +157,10 @@ access:
   #   key that no other profile names, and to unauthenticated callers.
   # - A malformed profiles block rejects the whole config: the server will not start
   #   with it, and a live reload keeps the previous config. That covers a key in two
-  #   profiles, "default" with api-keys, an unknown field, and a misspelled setting
-  #   under access.
+  #   profiles, "default" with api-keys, an unknown field in a profile, and a
+  #   profiles block that is present but empty.
+  # - The server logs one line when profiles are loaded. If you configured profiles
+  #   and that line is missing, the block was not read: check its spelling.
   #
   # profiles:
   #   codex:

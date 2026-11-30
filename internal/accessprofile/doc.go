@@ -3,70 +3,85 @@
 //
 // # What a profile guarantees
 //
-// A caller whose profile does not allow a model does not learn that model's name
-// from a catalog the server builds. The model has no entry in a model list. A request
-// for its detail is answered exactly as a request for a model that does not exist.
-// No entry the caller does receive, and no field beside the list, holds a value
-// equal to its name.
+// A caller whose profile does not allow a model does not get that model from a
+// catalog the server builds. The model has no entry in a model list. A request for
+// its detail is answered exactly as a request for a model that does not exist. The
+// fields listed under "References" never name it.
 //
-// A caller whose profile allows every model receives each catalog byte for byte as
-// it would have been produced without this package.
+// A caller whose profile is unrestricted receives each catalog byte for byte as it
+// would have been produced without this package.
 //
 // # What it does not guarantee
 //
 //   - Refusing a request for a model outside the caller's profile is a separate check
 //     and is not part of this package.
-//   - Free text is not searched. A description that mentions another model in a
-//     sentence is returned as written.
-//   - Response headers are not filtered. A plugin that puts model names in headers
-//     discloses them.
-//   - In the Gemini format a name is listed with a "models/" prefix. A credential
-//     prefix that is itself named "models" cannot be told apart from it.
-//
-// # The caller
-//
-//	type Caller struct {
-//		APIKey string // the key that authenticated the request, or empty
-//		Native bool   // true when the built-in client API key list authenticated it
-//	}
-//
-//	func CallerFromContext(ctx context.Context) Caller
-//
-// CallerFromContext reads the caller from a request context. A request that was not
-// authenticated yields the zero Caller.
+//   - Only the fields listed under "References" are examined for the names of other
+//     models. Every other field of a kept entry, and every field beside the list, is
+//     returned as written, including text that mentions a model and fields a plugin
+//     adds.
+//   - Response headers are not filtered.
+//   - In the Gemini format a name is listed with a "models/" prefix, which is removed
+//     before the name is compared. A model behind a credential prefix that is itself
+//     named "models" is therefore compared without that prefix.
+//   - In the Claude format a model whose name does not start with "claude-" is listed
+//     under an encoded id. A model whose own name has the form of such an id is
+//     treated as the model that id decodes to, the same way a request for it is.
 //
 // # Resolving a profile
 //
 //	func For(cfg *config.SDKConfig) *Set
-//	func (s *Set) Profile(caller Caller) Profile
+//	func (s *Set) ForKey(apiKey string) Profile
+//	func FromRequest(ctx context.Context, cfg *config.SDKConfig) Profile
 //	func (p Profile) Unrestricted() bool
 //	func (p Profile) Allows(model string) bool
 //
 // For returns the profiles of one config snapshot. It derives them from the snapshot
 // it is given and keeps no process-wide current value, so two servers in one process
-// do not share profiles and a reload takes effect when callers pass the new snapshot.
-// For assumes the snapshot passed config validation.
+// do not share profiles.
 //
-// Profile maps a caller to its profile, by the first rule that applies:
+// For does not assume the snapshot passed config validation, because a program that
+// embeds the server can build one in code. Where the snapshot breaks a rule, For
+// resolves towards less access: a key listed by more than one profile, and a profile
+// whose name is the same as another's after trimming and case folding, resolve to a
+// profile that allows no model. A profile entry naming a key that is not one of the
+// snapshot's client API keys is ignored.
 //
-//  1. The snapshot has no profiles: the built-in default, which allows every model.
-//  2. The caller has no API key, or is not native: the default profile.
-//  3. A profile lists the caller's key: that profile.
-//  4. The key is one of the snapshot's client API keys: the default profile.
-//  5. Otherwise: a profile that allows no model.
+// ForKey maps a client API key to its profile within the snapshot. An empty key, and
+// a key no profile lists, get the default profile. When the snapshot has no profiles
+// the default is the built-in one, which is unrestricted.
 //
-// Rule 5 covers a reload. Authentication and catalog building may briefly read
-// different config snapshots, so a key can be accepted by one and unknown to the
-// other. Such a caller is allowed nothing until both agree, which is never wider
-// than either snapshot intends.
-//
-// Unrestricted reports whether the profile allows every model: it has the pattern
-// "*". The built-in default is unrestricted.
+// Unrestricted reports whether the profile has a pattern made only of '*'
+// characters. Such a profile allows every model.
 //
 // Allows reports whether the profile allows a public model name. The name is compared
 // in full, credential prefix included, ignoring case and surrounding space. Allows
 // does not interpret thinking suffixes or any encoded form of a name: the caller
-// passes the name as catalogs list it.
+// passes the public name.
+//
+// # Authentication selects the profile
+//
+// The built-in client API key check resolves the caller's profile with ForKey on the
+// same config snapshot that accepted the key, and attaches the profile's patterns to
+// the authentication result's metadata under MetadataKey. Authentication and profile
+// therefore always come from one snapshot, including while a reload is being applied.
+//
+// FromRequest returns the profile for a request:
+//
+//  1. The built-in key check authenticated it and attached a profile: that profile.
+//  2. The built-in key check authenticated it on a path that attached none: the
+//     result of For(cfg).ForKey for the request's key.
+//  3. Otherwise, for a request that was not authenticated or that another access
+//     provider authenticated: the default profile of cfg.
+//
+// MetadataKey is "access-profile-models". Its value is the profile's patterns as a
+// JSON array of strings. Metadata under MetadataKey is honored only for the built-in
+// key check: another access provider cannot select a profile by setting it. The
+// metadata is visible to plugins that receive authentication metadata.
+//
+// Rule 2 reads cfg, which during a reload may be older or newer than the snapshot
+// that accepted the key. A path that authenticates with the built-in key check should
+// carry the attached profile so that rule 1 applies; rule 2 exists for paths that
+// restore a key without running the check again.
 //
 // # Filtering a catalog
 //
@@ -76,32 +91,39 @@
 // the result. If p is unrestricted it returns body unchanged and does not parse it.
 // Otherwise:
 //
-//   - Entries are read from the top-level "data" and "models" arrays, and keep their
-//     order.
+//   - body must be a JSON object. "data" and "models", where present, must be arrays,
+//     and at least one must be present. If not, FilterCatalog returns an error and no
+//     body. The caller must answer with an error, never with the unfiltered catalog.
+//   - Entries are read from those arrays and keep their order.
 //   - An entry's listed name is its "id", else its "slug", else its "name". Its public
-//     name is the listed name with a leading "models/" removed. When sourceFormat is
-//     "claude", an "id" in the encoded listing form is decoded the way a request for
-//     that id is decoded, and the decoded name is the public name.
+//     name is the listed name, except that when sourceFormat is "gemini" a leading
+//     "models/" is removed, and when sourceFormat is "claude" an "id" in the encoded
+//     listing form is decoded the way a request for that id is decoded.
 //   - An entry is removed when its public name cannot be determined, when p does not
 //     allow it, or when another entry in the same catalog has the same public name.
 //     Two entries with one name cannot be told apart, so neither is shown.
-//   - Inside an entry that is kept, an object member or array element whose value is
-//     a string equal, ignoring case, to the listed or public name of a removed entry
-//     is removed.
-//   - Beside the list, "first_id" and "last_id" are set to the listed name of the
-//     first and last kept entry, or to an empty string when none is kept. Any other
-//     top-level string equal to the listed or public name of a removed entry is set
-//     to an empty string.
-//   - If body is not a JSON object, or holds neither array, FilterCatalog returns an
-//     error and no body. The caller must answer with an error, never with the
-//     unfiltered catalog.
+//   - "first_id" and "last_id", where present beside the list, are set to the listed
+//     name of the first and last kept entry, or to an empty string when none is kept.
+//
+// # References
+//
+// Some catalogs name one model inside another model's entry. In a kept entry:
+//
+//   - MuseCode: the member "background_agent_model" of "metadata"."muse-code" is
+//     removed unless it is a string naming a model p allows. The builder leaves the
+//     member out when it has no model to name.
+//   - Codex: "upgrade" and "auto_review_model_override" are set to null unless the
+//     value is a string naming a model p allows.
 //
 // # Where it applies
 //
 // Every surface that tells a client which models exist applies the caller's profile:
-// the shared model list writer, after any plugin has rewritten the catalog and before
-// a single model's detail is selected from it; the Gemini model detail handler, which
-// does not use that writer; and the model list injected into Codex requests for
-// spawning agents, which is filtered per caller after its shared cache, in both its
-// entries and its rendered text.
+//
+//   - The shared model list writer applies it after any plugin has rewritten the
+//     catalog and before a single model's detail is selected from it.
+//   - A handler that writes a catalog or a model's detail without that writer applies
+//     it itself. Today these are the Gemini model detail handler and the path the
+//     MuseCode model list takes when no shared writer is set.
+//   - The model list injected into Codex requests for spawning agents is filtered per
+//     caller after its shared cache, in both its entries and its rendered text.
 package accessprofile
