@@ -19,6 +19,7 @@ func ParseConfigBytes(data []byte) (*Config, error) {
 	if errHash := parsed.hashManagementSecret(); errHash != nil {
 		return nil, errHash
 	}
+	logAccessProfiles(parsed.docs[0].Content[0], parsed.cfg.APIKeys)
 	parsed.cfg.sanitizeStartupConfig()
 	return parsed.cfg, nil
 }
@@ -158,7 +159,6 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 		return nil, errResolvePluginsDir
 	}
 
-	logAccessProfiles(docs[0].Content[0], cfg.APIKeys)
 	return &startupConfig{cfg: &cfg, docs: docs}, nil
 }
 

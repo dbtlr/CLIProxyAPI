@@ -232,7 +232,7 @@ func TestAccessProfilesUnknownKeyWarns(t *testing.T) {
 
 func TestAccessUnknownSettingWarns(t *testing.T) {
 	hook := captureConfigLogs(t)
-	raw := "access:\n  api-keys: [sk-secret-alpha]\n  profile: {codex: {models: [gpt-secret-one]}}\n"
+	raw := "access:\n  api-keys: [sk-secret-alpha]\n  profile: {codex: {models: [gpt-secret-one]}}\n  sk-secret-misplaced: true\n"
 	cfg, err := ParseConfigBytes([]byte(raw))
 	if err != nil {
 		t.Fatalf("ParseConfigBytes() error = %v", err)
@@ -240,11 +240,23 @@ func TestAccessUnknownSettingWarns(t *testing.T) {
 	if cfg.AccessProfiles != nil {
 		t.Fatalf("AccessProfiles = %#v, want nil for a misspelled block", cfg.AccessProfiles)
 	}
-	warnings := entriesContaining(hook, "access.profile")
-	if len(warnings) != 1 || warnings[0].Level != log.WarnLevel {
-		t.Fatalf("warnings = %v, want one naming access.profile", hook.AllEntries())
+	warnings := entriesContaining(hook, "not a known setting")
+	want := []string{
+		"access: setting 2 is not a known setting and is ignored; known settings are api-keys and profiles",
+		"access: setting 3 is not a known setting and is ignored; known settings are api-keys and profiles",
 	}
-	assertNoProfileSecrets(t, warnings[0].Message)
+	if len(warnings) != len(want) {
+		t.Fatalf("warnings = %v, want %d", hook.AllEntries(), len(want))
+	}
+	for i, warning := range warnings {
+		if warning.Level != log.WarnLevel || warning.Message != want[i] {
+			t.Fatalf("warning %d = %q at %s, want %q", i, warning.Message, warning.Level, want[i])
+		}
+		if strings.Contains(warning.Message, "profile:") || strings.Contains(warning.Message, "access.profile") || strings.Contains(warning.Message, "misplaced") {
+			t.Fatalf("warning %q prints the setting's name", warning.Message)
+		}
+		assertNoProfileSecrets(t, warning.Message)
+	}
 	if entries := entriesContaining(hook, "access profiles loaded"); len(entries) != 0 {
 		t.Fatal("logged the visibility line for a misspelled block")
 	}
@@ -381,4 +393,64 @@ func TestNoAccessProfilesDecodeUnchanged(t *testing.T) {
 	if !reflect.DeepEqual(cfg, again) {
 		t.Fatal("decoding the same config twice gave different results")
 	}
+}
+
+func TestAccessProfilesLogOnLoadNotOnValidation(t *testing.T) {
+	raw := "port: 8317\naccess:\n  api-keys: " + accessProfileClientKeys + "\n  extra: true\n" +
+		"  profiles: {codex: {api-keys: [sk-secret-alpha, sk-secret-gamma-unknown], models: [gpt-secret-one]}}\n"
+	lines := []string{"not a known setting", "not a client API key", "access profiles loaded"}
+	expectEach := func(t *testing.T, hook *logtest.Hook, label string, want int) {
+		t.Helper()
+		for _, line := range lines {
+			if got := len(entriesContaining(hook, line)); got != want {
+				t.Errorf("%s: logged %q %d times, want %d: %v", label, line, got, want, hook.AllEntries())
+			}
+		}
+	}
+
+	hook := captureConfigLogs(t)
+	if errVerify := VerifyConfigBytesForUpload([]byte(raw)); errVerify != nil {
+		t.Fatalf("VerifyConfigBytesForUpload() error = %v", errVerify)
+	}
+	prepared, errPrepare := PrepareConfigBytesForUploadWithOptional([]byte(raw), false)
+	if errPrepare != nil {
+		t.Fatalf("PrepareConfigBytesForUploadWithOptional() error = %v", errPrepare)
+	}
+	if !IsPreparedConfigFromSeed([]byte(raw), prepared) {
+		t.Fatal("IsPreparedConfigFromSeed() = false")
+	}
+	if _, _, errEnsure := EnsureServerIDInConfigBytes([]byte(raw)); errEnsure != nil {
+		t.Fatalf("EnsureServerIDInConfigBytes() error = %v", errEnsure)
+	}
+	expectEach(t, hook, "validating bytes", 0)
+
+	hook.Reset()
+	if _, errParse := ParseConfigBytes([]byte(raw)); errParse != nil {
+		t.Fatalf("ParseConfigBytes() error = %v", errParse)
+	}
+	expectEach(t, hook, "parsing bytes for use", 1)
+
+	// The file has no server ID, so loading it rewrites the file.
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	if errWrite := os.WriteFile(configPath, []byte(raw), 0o600); errWrite != nil {
+		t.Fatalf("os.WriteFile() error = %v", errWrite)
+	}
+	hook.Reset()
+	if _, errLoad := LoadConfig(configPath); errLoad != nil {
+		t.Fatalf("LoadConfig() error = %v", errLoad)
+	}
+	rewritten, errRead := os.ReadFile(configPath)
+	if errRead != nil {
+		t.Fatalf("os.ReadFile() error = %v", errRead)
+	}
+	if string(rewritten) == raw {
+		t.Fatal("LoadConfig() did not rewrite the file; the test no longer covers that path")
+	}
+	expectEach(t, hook, "loading a file that is rewritten", 1)
+
+	hook.Reset()
+	if _, errUpload := PrepareConfigFileForUploadWithOptional(configPath, false); errUpload != nil {
+		t.Fatalf("PrepareConfigFileForUploadWithOptional() error = %v", errUpload)
+	}
+	expectEach(t, hook, "preparing a file for upload", 0)
 }

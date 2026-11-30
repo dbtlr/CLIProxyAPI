@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -59,7 +60,9 @@ const DefaultAccessProfileName = "default"
 // caller.
 //
 // A setting under access that the server does not know is ignored, with a warning
-// that names the setting. A misspelled "profiles" is such a setting.
+// that gives its position and lists the known settings. The warning does not
+// print the setting's name, which could be a secret written in the wrong place.
+// A misspelled "profiles" is such a setting.
 //
 // # Visibility
 //
@@ -98,6 +101,9 @@ const (
 	accessAPIKeysKey      = "api-keys"
 	accessProfileModels   = "models"
 )
+
+// accessSettings are the settings the server knows under access.
+var accessSettings = []string{accessAPIKeysKey, accessProfilesKey}
 
 // accessProfileEntry is one profile of the block as the decoder sees it.
 type accessProfileEntry struct {
@@ -230,8 +236,8 @@ func logAccessProfiles(node *yaml.Node, clientKeys []string) {
 	root := expandConfigAliases(node)
 	if access := mappingValue(root, accessSectionKey); access != nil && access.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(access.Content); i += 2 {
-			if setting := access.Content[i].Value; setting != accessAPIKeysKey && setting != accessProfilesKey {
-				log.Warnf("unknown setting access.%s is ignored", setting)
+			if !slices.Contains(accessSettings, access.Content[i].Value) {
+				log.Warnf("access: setting %d is not a known setting and is ignored; known settings are %s", i/2+1, strings.Join(accessSettings, " and "))
 			}
 		}
 	}

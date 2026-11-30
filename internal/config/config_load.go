@@ -89,6 +89,7 @@ func loadConfigFile(configFile string, optional, forUpload bool) (cfg *Config, s
 			forgetEphemeralServerID(file.snapshot.info)
 		}
 		if !forUpload {
+			logAccessProfiles(parsed.docs[0].Content[0], cfg.APIKeys)
 			cfg.sanitizeStartupConfig()
 		}
 		cfg.SourceHash = committed.SourceHash()
