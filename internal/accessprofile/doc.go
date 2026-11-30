@@ -36,19 +36,19 @@
 //	func (p Profile) Allows(model string) bool
 //
 // For returns the profiles of one config snapshot. It derives them from the snapshot
-// it is given and keeps no process-wide current value, so two servers in one process
-// do not share profiles.
+// it is given and keeps no process-wide current value.
 //
 // For does not assume the snapshot passed config validation, because a program that
 // embeds the server can build one in code. Where the snapshot breaks a rule, For
-// resolves towards less access: a key listed by more than one profile, and a profile
-// whose name is the same as another's after trimming and case folding, resolve to a
-// profile that allows no model. A profile entry naming a key that is not one of the
-// snapshot's client API keys is ignored.
+// resolves towards less access: a key listed by more than one profile, a key listed
+// by a profile whose name is blank, and a key listed by a profile whose name is the
+// same as another's after trimming and case folding, resolve to a profile that allows
+// no model. A profile entry naming a key that is not one of the snapshot's client API
+// keys is ignored.
 //
 // ForKey maps a client API key to its profile within the snapshot. An empty key, and
-// a key no profile lists, get the default profile. When the snapshot has no profiles
-// the default is the built-in one, which is unrestricted.
+// a key no profile lists, get the default profile. When the snapshot has no profile
+// named default, the default is the built-in one, which is unrestricted.
 //
 // Unrestricted reports whether the profile has a pattern made only of '*'
 // characters. Such a profile allows every model.
@@ -60,16 +60,19 @@
 //
 // # Authentication selects the profile
 //
-// The built-in client API key check resolves the caller's profile with ForKey on the
-// same config snapshot that accepted the key, and attaches the profile's patterns to
-// the authentication result's metadata under MetadataKey. Authentication and profile
-// therefore always come from one snapshot, including while a reload is being applied.
+// When the config snapshot has profiles, the built-in client API key check resolves
+// the caller's profile with ForKey on the same snapshot that accepted the key, and
+// attaches the profile's patterns to the authentication result's metadata under
+// MetadataKey. Authentication and profile therefore always come from one snapshot,
+// including while a reload is being applied. When the snapshot has no profiles the
+// check attaches nothing, so authentication metadata is exactly what it was before
+// profiles existed.
 //
 // FromRequest returns the profile for a request:
 //
 //  1. The built-in key check authenticated it and attached a profile: that profile.
-//  2. The built-in key check authenticated it on a path that attached none: the
-//     result of For(cfg).ForKey for the request's key.
+//  2. The built-in key check authenticated it and attached none: the result of
+//     For(cfg).ForKey for the request's key.
 //  3. Otherwise, for a request that was not authenticated or that another access
 //     provider authenticated: the default profile of cfg.
 //
@@ -78,10 +81,23 @@
 // key check: another access provider cannot select a profile by setting it. The
 // metadata is visible to plugins that receive authentication metadata.
 //
+// The built-in key check is identified by the provider name the access manager
+// reports for it. A plugin cannot use that name. A program that embeds the server
+// and registers its own provider under that name is trusted as the built-in check.
+//
+// The built-in key check is registered once for the whole process. Servers embedded
+// in one process therefore share client API keys, as they did before profiles
+// existed, and share the profiles attached with them.
+//
+// Profiles bind callers only where the built-in key check authenticates them. Where
+// another access provider authenticates every request, every caller gets the default
+// profile.
+//
 // Rule 2 reads cfg, which during a reload may be older or newer than the snapshot
 // that accepted the key. A path that authenticates with the built-in key check should
-// carry the attached profile so that rule 1 applies; rule 2 exists for paths that
-// restore a key without running the check again.
+// carry the attached profile so that rule 1 applies. On a connection that
+// authenticates each turn, the profile is the one attached by the most recent
+// successful authentication, and a turn that is not authenticated again keeps it.
 //
 // # Filtering a catalog
 //
@@ -102,6 +118,9 @@
 //   - An entry is removed when its public name cannot be determined, when p does not
 //     allow it, or when another entry in the same catalog has the same public name.
 //     Two entries with one name cannot be told apart, so neither is shown.
+//   - An entry that has more than one member named "id", "slug" or "name" when case
+//     is ignored is removed, because readers that ignore case would not agree on its
+//     name.
 //   - "first_id" and "last_id", where present beside the list, are set to the listed
 //     name of the first and last kept entry, or to an empty string when none is kept.
 //
@@ -113,7 +132,9 @@
 //     removed unless it is a string naming a model p allows. The builder leaves the
 //     member out when it has no model to name.
 //   - Codex: "upgrade" and "auto_review_model_override" are set to null unless the
-//     value is a string naming a model p allows.
+//     value is a string naming a model p allows. A value of any other shape is set to
+//     null too, because its shape is not known here, so a restricted caller may lose
+//     an upgrade hint for a model it is allowed to use.
 //
 // # Where it applies
 //
@@ -122,8 +143,9 @@
 //   - The shared model list writer applies it after any plugin has rewritten the
 //     catalog and before a single model's detail is selected from it.
 //   - A handler that writes a catalog or a model's detail without that writer applies
-//     it itself. Today these are the Gemini model detail handler and the path the
-//     MuseCode model list takes when no shared writer is set.
+//     it itself. Today these are the Gemini model detail handler, the path the
+//     MuseCode model list takes when no shared writer is set, and the exported
+//     Responses model list handler, which no route in this repository mounts.
 //   - The model list injected into Codex requests for spawning agents is filtered per
 //     caller after its shared cache, in both its entries and its rendered text.
 package accessprofile

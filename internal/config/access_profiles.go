@@ -59,7 +59,10 @@ const DefaultAccessProfileName = "default"
 // many of the client API keys, and whether the default profile allows every model.
 // The line is logged only when profiles were loaded, so its absence shows that a
 // misspelled block was not read. A flat setting name mistyped outside the access
-// section is not a known setting and produces no warning.
+// section is not a known setting and produces no warning. The line reports what the
+// config binds. Profiles take effect only for callers the built-in client API key
+// check authenticates, so it does not show whether another access provider is
+// authenticating requests instead.
 //
 // # Saving
 //
