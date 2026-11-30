@@ -147,15 +147,18 @@ access:
   # Every caller has exactly one profile: the one that names its key, or "default".
   # The built-in "default" allows every model, so leaving this block out changes nothing.
   #
-  # - A profile's api-keys must also appear in access.api-keys above, and a key may
-  #   belong to only one profile.
+  # - A profile's api-keys name keys from access.api-keys above. A key may belong to
+  #   only one profile. A key named here that is not in access.api-keys is ignored
+  #   with a warning, so removing a key above always revokes it.
   # - models are patterns matched against the full public model name, including any
-  #   credential prefix, ignoring case. "*" matches any run of characters.
-  #   An empty models list allows no model.
+  #   credential prefix, ignoring case. "*" matches any run of characters, and the
+  #   pattern "*" alone allows every model. An empty models list allows no model.
   # - "default" is reserved. It takes models but no api-keys, and applies to every
   #   key that no other profile names, and to unauthenticated callers.
-  # - An invalid profiles block rejects the whole config: the server will not start
-  #   with it, and a live reload keeps the previous config.
+  # - A malformed profiles block rejects the whole config: the server will not start
+  #   with it, and a live reload keeps the previous config. That covers a key in two
+  #   profiles, "default" with api-keys, an unknown field, and a misspelled setting
+  #   under access.
   #
   # profiles:
   #   codex:
