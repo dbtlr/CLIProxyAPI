@@ -146,7 +146,8 @@ access:
   # Access profiles limit which models a client API key can see in model lists and
   # request. A request for a model outside the caller's profile is answered as an
   # unknown model. A caller whose profile does not allow every model is refused on
-  # the realtime, live and MuseCode relay routes, which cannot check a model name.
+  # the realtime, live and MuseCode relay routes, which cannot check a model name,
+  # and on Codex alpha search when the request names no model.
   # Every caller has exactly one profile: the one that names its key, or "default".
   # The built-in "default" allows every model, so leaving this block out changes nothing.
   #

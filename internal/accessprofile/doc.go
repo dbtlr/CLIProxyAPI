@@ -159,46 +159,73 @@
 //
 // # Refusing a request
 //
-// The request check compares one name, the routed name, with the caller's profile
-// using Allows. The routed name is the model name the server routes the request on,
-// which is the name a catalog lists for that model:
+// The request check compares the model names a request selects with the caller's
+// profile using Allows, and refuses the request when the profile does not allow one
+// of them. A caller whose profile is unrestricted is never checked.
+//
+// The first name is the routed name: the model name the server routes the request
+// on, which is the name a catalog lists for that model.
 //
 //   - It is the name after the route's own mapping of the requested name. An image
-//     request without a model is checked as "gpt-image-2", video names as
+//     request without a model is checked as "gpt-image-2", a Sora video name as
 //     "grok-imagine-video", "tts-1" and the other speech aliases as "grok-tts", and a
-//     Claude listing id as the name it decodes to. A route that accepts several names
-//     for one model therefore allows each of them exactly when the profile allows the
-//     model they map to.
-//   - A thinking suffix such as "(high)" is removed. A credential prefix is kept.
+//     Claude listing id as the name it decodes to. Every other name is checked as the
+//     route passes it on. A route that accepts several names for one model allows
+//     each of them exactly when the profile allows the model they map to.
+//   - A thinking suffix such as "(high)" is removed, unless the server routes the
+//     request on a model registered under the full suffixed name, in which case the
+//     full name is checked. A credential prefix is kept.
 //   - On /v1beta/interactions, an "agent" name is checked as a model name. No catalog
 //     lists agents, so a restricted caller can use an agent only when a pattern in its
 //     profile names it.
-//   - "auto" is checked on the model it resolves to. Where the server routes a request
-//     without resolving "auto", the name is checked as written, so the request is
-//     allowed only when a pattern in the profile matches the literal "auto".
+//   - "auto" is checked on the model the server resolves it to, using the same
+//     resolution the request is then routed on. "auto" is never resolved a second
+//     time for the check. Where the server routes a request without resolving "auto",
+//     the name is checked as written, so the request is allowed only when a pattern
+//     in the profile matches the literal "auto".
 //
-// The check runs before any upstream or plugin executor is invoked, and before a
-// model router plugin's decision is acted on. It only reads the request: payload
-// translation and payload configuration run afterwards, unchanged.
+// The other names are those the request body names in members the server forwards
+// upstream, each checked as written with a thinking suffix removed:
 //
-// A request for a model the profile does not allow is answered exactly as a request
-// for a model the server cannot route: HTTP 400, type "invalid_request_error", code
-// "model_not_found", param "model", and the message "unknown provider for model "
-// followed by the requested name. A refusal is logged with the requested name and the
-// route. The client API key is never logged.
+//   - each string in a top-level "models" array;
+//   - the "model" of each entry of a top-level "fallbacks" array;
+//   - the "model" of each tool in a top-level "tools" array, and in a "tools" array
+//     of any entry of a top-level "input" array.
+//
+// For a restricted caller, a JSON request body in which the top-level "model", one
+// of the members listed above, or a member on the path to one of them appears more
+// than once, or under a name that differs only by case, is refused. The server reads
+// and rewrites only the first of duplicate members, so a later one could reach the
+// upstream unchecked.
+//
+// The check runs before any upstream or plugin executor is invoked, before a model
+// router plugin's decision is acted on, and before a response is committed. It only
+// reads the request: payload translation and payload configuration run afterwards,
+// unchanged.
+//
+// A refused request is answered exactly as the route answers a model it does not
+// serve. On the routes that reach routing with the name, that is HTTP 400 with type
+// "invalid_request_error", code "model_not_found", param "model", and the message
+// "unknown provider for model " followed by the name the route passes to routing,
+// as written: suffix kept and "auto" unresolved. A route that validates the model
+// itself first, such as images, videos and speech, gives its own answer for an
+// unsupported model. A turn on an open Responses WebSocket gets the error event that
+// connection sends for an unknown model. A refusal is logged with the requested name
+// and the route. The client API key is never logged.
 //
 // Where the check applies:
 //
 //   - Every request that reaches the shared execute functions of the API handlers,
-//     streaming and not, including count_tokens, images, videos, speech, the Gemini
-//     generate routes, /v1beta/interactions, and requests from a plugin through the
-//     host model functions. A plugin request that carries no client API key gets the
-//     default profile.
+//     streaming and not, including count_tokens, image, video and speech generation,
+//     the Gemini generate routes, /v1beta/interactions, and requests from a plugin
+//     through the host model functions. A plugin request that carries no client API
+//     key gets the default profile. Retrieving a video job, or its content, runs no
+//     model and is not checked.
 //   - A Responses WebSocket turn that is not sent through those functions. With Codex
 //     response steering, later turns on a connection skip them and cannot change the
-//     model. Each such turn is checked on the connection's model against the profile
-//     of the turn's own authentication, so a reload that removes the model refuses
-//     the next turn.
+//     model. Each such turn is checked on the routed name the connection's first turn
+//     was checked on, against the profile of the turn's own authentication, so a
+//     reload that removes the model refuses the next turn.
 //   - Codex alpha search, which calls upstream directly. A named model is checked on
 //     its routed name. A request that names no model is refused for a restricted
 //     caller, with the route response below.
@@ -206,9 +233,9 @@
 // Some routes call a model in a way the check cannot see. A restricted caller is
 // refused on each of them, and an unrestricted caller is served as before:
 //
-//   - /v1/live and every /v1/realtime route that starts, joins or observes a call.
-//   - /v1/realtime/client_secrets and /v1/realtime/sessions. The token they issue lets
-//     a client call a model without a client API key.
+//   - Every route under /v1/live and /v1/realtime, including
+//     /v1/realtime/client_secrets and /v1/realtime/sessions, whose token lets a
+//     client call a model without a client API key.
 //   - The MuseCode relay routes /muse-code/search, /muse-code/browser_open and
 //     /muse-code/config. The MuseCode model list stays available and is filtered.
 //
@@ -220,8 +247,12 @@
 // The request check does not cover:
 //
 //   - Renaming after the check. A model router plugin's target model, alias pools,
-//     alias mappings and plugin interceptors can change the model that is called.
-//     These are operator configuration.
+//     alias mappings, payload configuration and plugin interceptors can change the
+//     model that is called. These are operator configuration.
+//   - Models a request implies without naming them in a member listed above: the
+//     model behind a hosted tool such as image generation when the tool names none,
+//     and the model bound to upstream state such as previous_response_id or cached
+//     content.
 //   - Routes reached only with the management password, including the credential
 //     verify and API-call tools.
 //   - Home mode, and routes that a program embedding the server registers itself.
