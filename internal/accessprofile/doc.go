@@ -253,10 +253,15 @@
 //     model. Each such turn is checked on the routed name of the turn that opened the
 //     upstream stream it continues, and its payload on the other names and duplicate
 //     members as a request body is, against the profile of the turn's own
-//     authentication. When the payload names a top-level "model" other than the name
-//     the opening turn requested, that model is checked too, with its thinking suffix
-//     removed as for a routed name. A reload that removes the model refuses the next
-//     turn.
+//     authentication. A reload that removes the model refuses the next turn.
+//   - A response.steer frame on such a connection, for a restricted caller: one that
+//     has a top-level "model" member is refused unless that member is a string equal,
+//     ignoring case and surrounding space, to the "model" of the connection's latest
+//     response.create, and is refused when no response.create has named a model yet.
+//     The refusal names the frame's own model. The caller is restricted when the
+//     profile the connection was authenticated with, or the profile its key has in
+//     the current config, is restricted, so a reload that restricts the key applies
+//     to the next frame.
 //   - Codex alpha search, which calls upstream directly. A named model is checked on
 //     its routed name. A request that names no model, or whose "model" member appears
 //     more than once or under a name that differs only by case, is refused for a

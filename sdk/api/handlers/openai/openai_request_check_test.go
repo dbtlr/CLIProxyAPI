@@ -37,6 +37,7 @@ type steeringProfileHarness struct {
 	// steered receives each response.steer frame the upstream reads.
 	steered chan string
 	url     string
+	handler *handlers.BaseAPIHandler
 }
 
 func newSteeringProfileHarness(t *testing.T, patterns string) *steeringProfileHarness {
@@ -86,12 +87,24 @@ func newSteeringProfileHarness(t *testing.T, patterns string) *steeringProfileHa
 	registry.GetGlobalRegistry().RegisterClient(id, "codex", []*registry.ModelInfo{{ID: requestCheckWebsocketModel}})
 	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
 
+	cfg.APIKeys = []string{"k-gpt"}
 	access := sdkaccess.NewManager()
 	access.SetProviders([]sdkaccess.Provider{harness.provider})
-	h := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&cfg.SDKConfig, manager))
+	harness.handler = handlers.NewBaseAPIHandlers(&cfg.SDKConfig, manager)
+	h := NewOpenAIResponsesAPIHandler(harness.handler)
 	h.AccessManager = access
 	router := gin.New()
-	router.GET("/v1/responses", h.ResponsesWebsocket)
+	// The upgrade is authenticated as the server's auth middleware does.
+	router.GET("/v1/responses", func(c *gin.Context) {
+		result, authErr := access.Authenticate(c.Request.Context(), c.Request)
+		if authErr != nil {
+			c.AbortWithStatus(authErr.HTTPStatusCode())
+			return
+		}
+		c.Set("accessMetadata", result.Metadata)
+		builtInCaller(c, result.Principal)
+		c.Next()
+	}, h.ResponsesWebsocket)
 	downstream := httptest.NewServer(router)
 	t.Cleanup(downstream.Close)
 	harness.url = "ws" + strings.TrimPrefix(downstream.URL, "http") + "/v1/responses"
@@ -187,14 +200,15 @@ func TestResponsesSteeringTurnRefusedForItsOwnPayload(t *testing.T) {
 	harness := newSteeringProfileHarness(t, `["rc-ws-*"]`)
 	conn := openSteeringTurn(t, harness)
 
-	for label, steer := range map[string]string{
-		"tool model":      `{"type":"response.steer","previous_response_id":"r1","tools":[{"type":"image_generation","model":"gpt-image-2"}],"input":"x"}`,
-		"duplicate model": `{"type":"response.steer","previous_response_id":"r1","model":"rc-ws-model","model":"gpt-5","input":"x"}`,
-		"case variant":    `{"type":"response.steer","previous_response_id":"r1","Model":"gpt-5","input":"x"}`,
-		"own model":       `{"type":"response.steer","previous_response_id":"r1","model":"gpt-5","input":"x"}`,
+	for label, turn := range map[string]struct{ steer, named string }{
+		"tool model":      {`{"type":"response.steer","previous_response_id":"r1","tools":[{"type":"image_generation","model":"gpt-image-2"}],"input":"x"}`, requestCheckWebsocketModel},
+		"duplicate model": {`{"type":"response.steer","previous_response_id":"r1","model":"rc-ws-model","model":"gpt-5","input":"x"}`, requestCheckWebsocketModel},
+		"case variant":    {`{"type":"response.steer","previous_response_id":"r1","Model":"gpt-5","input":"x"}`, requestCheckWebsocketModel},
+		"own model":       {`{"type":"response.steer","previous_response_id":"r1","model":"gpt-5","input":"x"}`, "gpt-5"},
+		"non-string":      {`{"type":"response.steer","previous_response_id":"r1","model":["rc-ws-model"],"input":"x"}`, `["rc-ws-model"]`},
 	} {
-		writeTurn(t, conn, steer)
-		expectUnknownModelEvent(t, label, readTurnOutcome(conn), requestCheckWebsocketModel)
+		writeTurn(t, conn, turn.steer)
+		expectUnknownModelEvent(t, label, readTurnOutcome(conn), turn.named)
 	}
 	if got := harness.upstreamSteers.Load(); got != 0 {
 		t.Fatalf("upstream steers = %d, want 0", got)
@@ -218,6 +232,89 @@ func TestResponsesSteeringTurnAllowedForRestrictedCaller(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s: allowed steering turn did not reach upstream", label)
 		}
+	}
+}
+
+// expectSteerForwarded waits for the upstream to read a steering frame and returns it.
+func expectSteerForwarded(t *testing.T, harness *steeringProfileHarness, label string) string {
+	t.Helper()
+	select {
+	case forwarded := <-harness.steered:
+		return forwarded
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s: allowed steering turn did not reach upstream", label)
+		return ""
+	}
+}
+
+func TestResponsesSteeringFrameOwnModelCheckedRightAfterFirstCreate(t *testing.T) {
+	harness := newSteeringProfileHarness(t, `["rc-ws-*"]`)
+	conn := harness.dial(t)
+	writeTurn(t, conn, `{"type":"response.create","model":"`+requestCheckWebsocketModel+`","input":[]}`)
+	writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":"gpt-5","input":"x"}`)
+	for i := 0; i < 3; i++ {
+		event := readTurnOutcome(conn)
+		if ojson.Get(event, "type").String() == "error" {
+			expectUnknownModelEvent(t, "steer right after create", event, "gpt-5")
+			break
+		}
+		if i == 2 {
+			t.Fatalf("no refusal for the steering frame, last event %s", event)
+		}
+	}
+	select {
+	case forwarded := <-harness.steered:
+		t.Fatalf("refused steering frame reached upstream: %s", forwarded)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestResponsesSteeringFrameNamingStreamModelForwarded(t *testing.T) {
+	for label, model := range map[string]string{
+		"same name":         requestCheckWebsocketModel,
+		"different case":    strings.ToUpper(requestCheckWebsocketModel),
+		"surrounding space": " " + requestCheckWebsocketModel + " ",
+	} {
+		t.Run(label, func(t *testing.T) {
+			harness := newSteeringProfileHarness(t, `["rc-ws-*"]`)
+			conn := harness.dial(t)
+			writeTurn(t, conn, `{"type":"response.create","model":"`+requestCheckWebsocketModel+`","input":[]}`)
+			writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":"`+model+`","input":"x"}`)
+			forwarded := expectSteerForwarded(t, harness, label)
+			if !strings.Contains(forwarded, `"input":"x"`) {
+				t.Fatalf("forwarded frame %s", forwarded)
+			}
+		})
+	}
+}
+
+func TestResponsesSteeringFrameWithoutProfilesAuthenticatesOnce(t *testing.T) {
+	harness := newSteeringProfileHarness(t, "")
+	conn := openSteeringTurn(t, harness)
+	before := harness.provider.calls.Load()
+
+	writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":"gpt-5","input":"x"}`)
+	forwarded := expectSteerForwarded(t, harness, "no profiles")
+	if ojson.Get(forwarded, "model").String() != "gpt-5" || ojson.Get(forwarded, "input").String() != "x" {
+		t.Fatalf("forwarded frame %s", forwarded)
+	}
+	if got := harness.provider.calls.Load() - before; got != 1 {
+		t.Fatalf("authentications for the steering frame = %d, want 1", got)
+	}
+}
+
+func TestResponsesSteeringFrameOwnModelRefusedAfterReloadRestrictsKey(t *testing.T) {
+	harness := newSteeringProfileHarness(t, "")
+	conn := openSteeringTurn(t, harness)
+
+	restricted := *harness.handler.CurrentConfig()
+	restricted.AccessProfiles = map[string]config.AccessProfile{"ws": {APIKeys: []string{"k-gpt"}, Models: []string{"rc-ws-*"}}}
+	harness.handler.UpdateClients(&restricted)
+
+	writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":"gpt-5","input":"x"}`)
+	expectUnknownModelEvent(t, "steer after reload", readTurnOutcome(conn), "gpt-5")
+	if got := harness.upstreamSteers.Load(); got != 0 {
+		t.Fatalf("upstream steers = %d, want 0", got)
 	}
 }
 

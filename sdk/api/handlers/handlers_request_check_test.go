@@ -386,7 +386,6 @@ func TestSteeringTurnCheck(t *testing.T) {
 	expectUnknownModel(t, "routed name removed", RefuseSteeringTurn(c, limited, "rc-hidden", "auto", []byte(`{}`)), "auto")
 	expectUnknownModel(t, "tool model", RefuseSteeringTurn(c, limited, "rc-allowed", "rc-allowed", []byte(`{"tools":[{"model":"rc-hidden"}]}`)), "rc-allowed")
 	expectUnknownModel(t, "duplicate model", RefuseSteeringTurn(c, limited, "rc-allowed", "rc-allowed", []byte(`{"model":"rc-allowed","model":"rc-hidden"}`)), "rc-allowed")
-	expectUnknownModel(t, "own hidden model", RefuseSteeringTurn(c, limited, "rc-allowed", "auto", []byte(`{"type":"response.steer","model":"rc-hidden"}`)), "auto")
 	unrestricted := accessprofile.For(nil).ForKey("")
 	for _, payload := range []string{`{"Model":"y"}`, `{"model":"rc-hidden"}`} {
 		if errMsg := RefuseSteeringTurn(c, unrestricted, "", "x", []byte(payload)); errMsg != nil {
@@ -418,13 +417,13 @@ func TestRequestCheckRefusalLogNamesRouteAndCause(t *testing.T) {
 
 	limited := accessprofile.FromAuthentication(sdkaccess.DefaultAccessProviderName, key, nil, cfg)
 	_ = RefuseSteeringTurn(steeringTurnContext(key), limited, "rc-allowed", "rc-allowed", []byte(`{"type":"response.steer","tools":[{"model":"rc-hidden"}]}`))
-	_ = RefuseSteeringTurn(steeringTurnContext(key), limited, "rc-allowed", "rc-allowed", []byte(`{"type":"response.steer","model":"rc-hidden-own"}`))
 	_, _ = handler.ExecuteModel(context.Background(), ModelExecutionRequest{EntryProtocol: "openai", Model: "rc-hidden", Body: []byte(`{}`)})
+	_, _ = handler.ExecuteModel(context.Background(), ModelExecutionRequest{EntryProtocol: "openai", Model: "rc-hidden", Body: []byte(`{}`), Path: "/v1/chat/completions"})
 
 	want := []struct{ route, requested, cause string }{
 		{"GET /v1/responses", "rc-allowed", `"rc-hidden"`},
-		{"GET /v1/responses", "rc-hidden-own", `"rc-hidden-own"`},
 		{"plugin host", "rc-hidden", `"rc-hidden"`},
+		{"plugin host /v1/chat/completions", "rc-hidden", `"rc-hidden"`},
 	}
 	var refusals []*log.Entry
 	for _, entry := range hook.AllEntries() {

@@ -88,22 +88,14 @@ func (h *BaseAPIHandler) checkRequestAccess(ctx context.Context, requestedModel,
 // RefuseSteeringTurn applies the request check to a Responses WebSocket turn that does
 // not pass through the execute functions. c is the connection's request, routedName is
 // the name recorded for the turn that opened the stream, requestedModel is the name
-// that turn requested, and payload is the turn's own payload. A top-level "model" in
-// payload other than requestedModel is checked on its own. A refusal is answered with
-// the error routing returns for an unknown model named requestedModel.
+// that turn requested, and payload is the turn's own payload. A refusal is answered
+// with the error routing returns for an unknown model named requestedModel.
 func RefuseSteeringTurn(c *gin.Context, profile accessprofile.Profile, routedName, requestedModel string, payload []byte) *interfaces.ErrorMessage {
 	reason, refused := profile.Refuses(routedName, payload)
-	logged := requestedModel
-	if own, ok := accessprofile.RequestModel(payload); ok && !strings.EqualFold(own, strings.TrimSpace(requestedModel)) {
-		logged = own
-		if !refused {
-			reason, refused = profile.Refuses(AccessCheckName(own), nil)
-		}
-	}
 	if !refused {
 		return nil
 	}
-	accessprofile.LogRefusal(accessprofile.RequestRoute(c), logged, reason)
+	accessprofile.LogRefusal(accessprofile.RequestRoute(c), requestedModel, reason)
 	return UnknownModelError(requestedModel)
 }
 
