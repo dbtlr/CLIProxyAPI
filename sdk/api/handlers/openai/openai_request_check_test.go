@@ -349,11 +349,21 @@ func TestImagesRequestCheckAnswersUnsupportedForServedImageModel(t *testing.T) {
 	}
 }
 
+// multipartImageEdit builds an image edit form. A field whose name starts with "file:"
+// is written as a file part under the rest of the name.
 func multipartImageEdit(t *testing.T, fields [][2]string) ([]byte, string) {
 	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	for _, field := range fields {
+		if name, isFile := strings.CutPrefix(field[0], "file:"); isFile {
+			part, errCreate := writer.CreateFormFile(name, "model.txt")
+			if errCreate != nil {
+				t.Fatal(errCreate)
+			}
+			_, _ = part.Write([]byte(field[1]))
+			continue
+		}
 		if errWrite := writer.WriteField(field[0], field[1]); errWrite != nil {
 			t.Fatal(errWrite)
 		}
@@ -375,6 +385,8 @@ func TestImagesEditRequestCheckRefusesAmbiguousModelField(t *testing.T) {
 	for label, fields := range map[string][][2]string{
 		"duplicate":    {{"model", "gpt-image-2"}, {"model", "rc-hidden"}, {"prompt", "a cat"}},
 		"case variant": {{"model", "gpt-image-2"}, {"Model", "rc-hidden"}, {"prompt", "a cat"}},
+		"file part":    {{"model", "gpt-image-2"}, {"file:model", "rc-hidden"}, {"prompt", "a cat"}},
+		"file variant": {{"model", "gpt-image-2"}, {"file:Model", "rc-hidden"}, {"prompt", "a cat"}},
 	} {
 		body, contentType := multipartImageEdit(t, fields)
 		before := harness.exec.calls.Load()

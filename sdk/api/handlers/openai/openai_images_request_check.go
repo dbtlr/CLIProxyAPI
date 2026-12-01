@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"mime/multipart"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -26,17 +27,14 @@ func (h *OpenAIAPIHandler) refusesServedImagesModel(c *gin.Context, model string
 }
 
 // refuseAmbiguousImagesModelField answers a restricted caller whose multipart image
-// form holds "model" more than once, or under a name that differs only by case, with
-// the routing error for the model the route would use, and reports whether it did.
-func (h *OpenAIAPIHandler) refuseAmbiguousImagesModelField(c *gin.Context, form map[string][]string, model string) bool {
+// form holds "model" more than once, as a value or a file part, or under a name that
+// differs only by case, with the routing error for the model the route would use, and
+// reports whether it did.
+func (h *OpenAIAPIHandler) refuseAmbiguousImagesModelField(c *gin.Context, form *multipart.Form, model string) bool {
 	if !accessprofile.AmbiguousFormValue(form, "model") || !h.RestrictedCaller(c) {
 		return false
 	}
-	route := ""
-	if c.Request != nil && c.Request.URL != nil {
-		route = c.Request.Method + " " + c.Request.URL.Path
-	}
-	accessprofile.LogRefusal(route, model, `ambiguous member "model"`)
+	accessprofile.LogRefusal(accessprofile.RequestRoute(c), model, `ambiguous member "model"`)
 	h.WriteErrorResponse(c, handlers.UnknownModelError(h.imagesRoutedModel(model)))
 	return true
 }

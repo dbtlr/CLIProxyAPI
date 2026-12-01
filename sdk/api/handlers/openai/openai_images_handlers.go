@@ -920,7 +920,7 @@ func (h *OpenAIAPIHandler) imagesEditsFromMultipart(c *gin.Context) {
 	if imageModel == "" {
 		imageModel = defaultImagesToolModel
 	}
-	if h.rejectUnsupportedImagesModel(c, imageModel) || h.refuseAmbiguousImagesModelField(c, form.Value, imageModel) {
+	if h.rejectUnsupportedImagesModel(c, imageModel) || h.refuseAmbiguousImagesModelField(c, form, imageModel) {
 		return
 	}
 

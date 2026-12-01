@@ -1,6 +1,7 @@
 package accessprofile
 
 import (
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -116,11 +117,14 @@ func RequestModel(body []byte) (model string, ok bool) {
 	return model, model != ""
 }
 
-// AmbiguousFormValue reports whether a form holds field more than once, or under a
-// name that differs only by case.
-func AmbiguousFormValue(form map[string][]string, field string) bool {
+// AmbiguousFormValue reports whether a multipart form holds field more than once, as
+// a value or a file part, or under a name that differs only by case.
+func AmbiguousFormValue(form *multipart.Form, field string) bool {
+	if form == nil {
+		return false
+	}
 	count := 0
-	for name, values := range form {
+	for name, values := range form.Value {
 		if fold(name) != fold(field) {
 			continue
 		}
@@ -128,6 +132,15 @@ func AmbiguousFormValue(form map[string][]string, field string) bool {
 			return true
 		}
 		count += len(values)
+	}
+	for name, files := range form.File {
+		if fold(name) != fold(field) {
+			continue
+		}
+		if name != field {
+			return true
+		}
+		count += len(files)
 	}
 	return count > 1
 }
@@ -159,7 +172,7 @@ func RefuseRestricted(cfg func() *config.SDKConfig) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		LogRefusal(requestRoute(c), "", "")
+		LogRefusal(RequestRoute(c), "", "")
 		WriteRouteRefusal(c)
 	}
 }
@@ -183,7 +196,9 @@ func LogRefusal(route, requested, reason string) {
 	log.WithFields(fields).Info("access profile: request refused")
 }
 
-func requestRoute(c *gin.Context) string {
+// RequestRoute names the route of c for the refusal log: its method and path, or an
+// empty string when c carries no request.
+func RequestRoute(c *gin.Context) string {
 	if c == nil || c.Request == nil || c.Request.URL == nil {
 		return ""
 	}

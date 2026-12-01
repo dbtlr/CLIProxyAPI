@@ -1,6 +1,7 @@
 package accessprofile_test
 
 import (
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -92,19 +93,24 @@ func TestRefusesReadsOnlyAJSONObject(t *testing.T) {
 }
 
 func TestAmbiguousFormValue(t *testing.T) {
+	file := []*multipart.FileHeader{{Filename: "model.txt"}}
 	cases := []struct {
-		form map[string][]string
+		form *multipart.Form
 		want bool
 	}{
-		{map[string][]string{"model": {"gpt-image-2"}, "prompt": {"a", "b"}}, false},
-		{map[string][]string{}, false},
-		{map[string][]string{"model": {"gpt-image-2", "other"}}, true},
-		{map[string][]string{"Model": {"gpt-image-2"}}, true},
-		{map[string][]string{"model": {"gpt-image-2"}, "MODEL": {"other"}}, true},
+		{&multipart.Form{Value: map[string][]string{"model": {"gpt-image-2"}, "prompt": {"a", "b"}}}, false},
+		{&multipart.Form{}, false},
+		{nil, false},
+		{&multipart.Form{Value: map[string][]string{"model": {"gpt-image-2", "other"}}}, true},
+		{&multipart.Form{Value: map[string][]string{"Model": {"gpt-image-2"}}}, true},
+		{&multipart.Form{Value: map[string][]string{"model": {"gpt-image-2"}, "MODEL": {"other"}}}, true},
+		{&multipart.Form{Value: map[string][]string{"model": {"gpt-image-2"}}, File: map[string][]*multipart.FileHeader{"image": file}}, false},
+		{&multipart.Form{Value: map[string][]string{"model": {"gpt-image-2"}}, File: map[string][]*multipart.FileHeader{"model": file}}, true},
+		{&multipart.Form{Value: map[string][]string{"model": {"gpt-image-2"}}, File: map[string][]*multipart.FileHeader{"Model": file}}, true},
 	}
-	for _, tc := range cases {
+	for i, tc := range cases {
 		if got := accessprofile.AmbiguousFormValue(tc.form, "model"); got != tc.want {
-			t.Errorf("AmbiguousFormValue(%v) = %v, want %v", tc.form, got, tc.want)
+			t.Errorf("case %d: AmbiguousFormValue = %v, want %v", i, got, tc.want)
 		}
 	}
 }
