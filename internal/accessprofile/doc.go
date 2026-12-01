@@ -174,7 +174,8 @@
 //     each of them exactly when the profile allows the model they map to.
 //   - A thinking suffix such as "(high)" is removed, unless the server routes the
 //     request on a model registered under the full suffixed name, in which case the
-//     full name is checked. A credential prefix is kept.
+//     full name is checked. A credential prefix is kept, unless the route's own
+//     mapping removes it.
 //   - On /v1beta/interactions, an "agent" name is checked as a model name. No catalog
 //     lists agents, so a restricted caller can use an agent only when a pattern in its
 //     profile names it.
@@ -192,11 +193,15 @@
 //   - the "model" of each tool in a top-level "tools" array, and in a "tools" array
 //     of any entry of a top-level "input" array.
 //
-// For a restricted caller, a JSON request body in which the top-level "model", one
-// of the members listed above, or a member on the path to one of them appears more
-// than once, or under a name that differs only by case, is refused. The server reads
-// and rewrites only the first of duplicate members, so a later one could reach the
-// upstream unchecked.
+// The request body is the body as the server passes it to execution. On a Responses
+// WebSocket that includes the input the server merges in from earlier turns, and a
+// steering turn's body is the turn's own payload.
+//
+// For a restricted caller, a JSON request body in which the top-level "model", the
+// top-level "agent", one of the members listed above, or a member on the path to one
+// of them appears more than once, or under a name that differs only by case, is
+// refused. The server reads and rewrites only the first of duplicate members, so a
+// later one could reach the upstream unchecked.
 //
 // The check runs before any upstream or plugin executor is invoked, before a model
 // router plugin's decision is acted on, and before a response is committed. It only
@@ -204,14 +209,23 @@
 // unchanged.
 //
 // A refused request is answered exactly as the route answers a model it does not
-// serve. On the routes that reach routing with the name, that is HTTP 400 with type
-// "invalid_request_error", code "model_not_found", param "model", and the message
-// "unknown provider for model " followed by the name the route passes to routing,
-// as written: suffix kept and "auto" unresolved. A route that validates the model
-// itself first, such as images, videos and speech, gives its own answer for an
-// unsupported model. A turn on an open Responses WebSocket gets the error event that
-// connection sends for an unknown model. A refusal is logged with the requested name
-// and the route. The client API key is never logged.
+// serve, so a refusal does not reveal whether the model exists:
+//
+//   - A route that reaches routing with the name answers with the error shared
+//     routing returns for an unknown model, serialized as that route serializes it
+//     today: status 400, and in the OpenAI format type "invalid_request_error", code
+//     "model_not_found" and param "model". Its message is "unknown provider for
+//     model " followed by the name the route passes to routing, as written: suffix
+//     kept and "auto" unresolved.
+//   - A route that validates the model itself first, such as images, videos and
+//     speech, gives its own answer for an unsupported model.
+//   - A turn on an open Responses WebSocket gets the error event that connection
+//     sends for an unknown model.
+//   - Codex alpha search, which does not use shared routing, answers a refused named
+//     model with status 400 and the OpenAI-format body above.
+//
+// A refusal is logged with the requested name and the route. The client API key is
+// never logged.
 //
 // Where the check applies:
 //
@@ -219,16 +233,19 @@
 //     streaming and not, including count_tokens, image, video and speech generation,
 //     the Gemini generate routes, /v1beta/interactions, and requests from a plugin
 //     through the host model functions. A plugin request that carries no client API
-//     key gets the default profile. Retrieving a video job, or its content, runs no
-//     model and is not checked.
+//     key, including one from a plugin route served without the key check, gets the
+//     default profile. Retrieving a video job, or its content, runs no model and is
+//     not checked.
 //   - A Responses WebSocket turn that is not sent through those functions. With Codex
 //     response steering, later turns on a connection skip them and cannot change the
-//     model. Each such turn is checked on the routed name the connection's first turn
-//     was checked on, against the profile of the turn's own authentication, so a
-//     reload that removes the model refuses the next turn.
+//     model. Each such turn is checked on the routed name of the turn that opened the
+//     upstream stream it continues, and its payload on the other names and duplicate
+//     members as a request body is, against the profile of the turn's own
+//     authentication. A reload that removes the model refuses the next turn.
 //   - Codex alpha search, which calls upstream directly. A named model is checked on
-//     its routed name. A request that names no model is refused for a restricted
-//     caller, with the route response below.
+//     its routed name. A request that names no model, or whose "model" member appears
+//     more than once or under a name that differs only by case, is refused for a
+//     restricted caller with the route response below.
 //
 // Some routes call a model in a way the check cannot see. A restricted caller is
 // refused on each of them, and an unrestricted caller is served as before:
@@ -249,6 +266,10 @@
 //   - Renaming after the check. A model router plugin's target model, alias pools,
 //     alias mappings, payload configuration and plugin interceptors can change the
 //     model that is called. These are operator configuration.
+//   - Models an executor adds or substitutes after the check without the caller
+//     naming them: a fallback the Claude executor inserts when the caller sent none,
+//     and a provider's own model id for the checked model at the requested thinking
+//     level, such as an Antigravity thinking variant.
 //   - Models a request implies without naming them in a member listed above: the
 //     model behind a hosted tool such as image generation when the tool names none,
 //     and the model bound to upstream state such as previous_response_id or cached
