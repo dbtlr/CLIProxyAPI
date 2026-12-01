@@ -8020,7 +8020,7 @@ func TestResponsesWebsocketDuplexTurnAuthLeavesContextIdentity(t *testing.T) {
 	turn := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	turn.Header.Set("Authorization", "Bearer key-1")
 
-	principal, errAuth := h.authenticateResponsesWebsocketTurn(c, turn, []byte(`{"type":"response.create"}`), "gpt-5.5", false)
+	principal, _, errAuth := h.authenticateResponsesWebsocketTurn(c, turn, []byte(`{"type":"response.create"}`), "gpt-5.5", false)
 	if errAuth != nil {
 		t.Fatalf("turn auth: %v", errAuth.Error)
 	}
