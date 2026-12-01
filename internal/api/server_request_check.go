@@ -36,7 +36,7 @@ func (s *Server) refuseCodexAlphaSearch(c *gin.Context, body []byte) bool {
 	route := c.Request.Method + " " + c.Request.URL.Path
 	model, ok := accessprofile.RequestModel(body)
 	if !ok {
-		accessprofile.LogRefusal(route, "no single model")
+		accessprofile.LogRefusal(route, "", "no single model")
 		accessprofile.WriteRouteRefusal(c)
 		return true
 	}
@@ -44,7 +44,7 @@ func (s *Server) refuseCodexAlphaSearch(c *gin.Context, body []byte) bool {
 	if profile.Allows(checkName) {
 		return false
 	}
-	accessprofile.LogRefusal(route, "model "+strconv.Quote(checkName))
+	accessprofile.LogRefusal(route, model, "model "+strconv.Quote(checkName))
 	c.Data(http.StatusBadRequest, "application/json; charset=utf-8", []byte(handlers.UnknownModelError(model).Error.Error()))
 	return true
 }

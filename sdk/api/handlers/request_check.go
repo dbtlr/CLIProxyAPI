@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -80,7 +81,7 @@ func (h *BaseAPIHandler) checkRequestAccess(ctx context.Context, requestedModel,
 	if !refused {
 		return nil
 	}
-	accessprofile.LogRefusal(requestCheckRoute(ctx, execOptions.Path), reason)
+	accessprofile.LogRefusal(requestCheckRoute(ctx, execOptions.Path), requestedModel, reason)
 	return UnknownModelError(requestedModel)
 }
 
@@ -93,7 +94,7 @@ func RefuseSteeringTurn(profile accessprofile.Profile, routedName, requestedMode
 	if !refused {
 		return nil
 	}
-	accessprofile.LogRefusal("responses websocket turn", reason)
+	accessprofile.LogRefusal("responses websocket turn", requestedModel, reason)
 	return UnknownModelError(requestedModel)
 }
 
@@ -113,7 +114,7 @@ func (h *BaseAPIHandler) RefusesModel(c *gin.Context, routedModel string) bool {
 	if c != nil && c.Request != nil && c.Request.URL != nil {
 		route = c.Request.Method + " " + c.Request.URL.Path
 	}
-	accessprofile.LogRefusal(route, "model "+checkName)
+	accessprofile.LogRefusal(route, routedModel, "model "+strconv.Quote(checkName))
 	return true
 }
 

@@ -159,7 +159,7 @@ func RefuseRestricted(cfg func() *config.SDKConfig) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		LogRefusal(requestRoute(c), "")
+		LogRefusal(requestRoute(c), "", "")
 		WriteRouteRefusal(c)
 	}
 }
@@ -170,10 +170,13 @@ func WriteRouteRefusal(c *gin.Context) {
 	c.Abort()
 }
 
-// LogRefusal logs one refusal with what was refused and the route. It never logs the
-// client API key.
-func LogRefusal(route, reason string) {
+// LogRefusal logs one refusal with the route, the model name the request named, and
+// what was refused. It never logs the client API key.
+func LogRefusal(route, requested, reason string) {
 	fields := log.Fields{"route": route}
+	if requested != "" {
+		fields["requested"] = requested
+	}
 	if reason != "" {
 		fields["refused"] = reason
 	}

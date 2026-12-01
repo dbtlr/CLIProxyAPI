@@ -36,7 +36,7 @@ func (h *OpenAIAPIHandler) refuseAmbiguousImagesModelField(c *gin.Context, form 
 	if c.Request != nil && c.Request.URL != nil {
 		route = c.Request.Method + " " + c.Request.URL.Path
 	}
-	accessprofile.LogRefusal(route, `ambiguous member "model"`)
+	accessprofile.LogRefusal(route, model, `ambiguous member "model"`)
 	h.WriteErrorResponse(c, handlers.UnknownModelError(h.imagesRoutedModel(model)))
 	return true
 }
