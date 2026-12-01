@@ -179,4 +179,3 @@ func decodeProfile(value string) Profile {
 	}
 	return profileFromPatterns(patterns)
 }
-

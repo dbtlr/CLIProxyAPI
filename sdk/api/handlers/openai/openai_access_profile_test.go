@@ -178,9 +178,10 @@ func TestResponsesWebsocketFiltersAgentListWithEachTurnsProfile(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 
-	turn := fmt.Sprintf(`{"type":"response.create","model":%q,"input":[],"tools":[{"type":"namespace","name":"collaboration","tools":[{"type":"function","name":"spawn_agent","description":"Spawns an agent.","parameters":{"properties":{"message":{"encrypted":true}}}}]}]}`, profileGPTModel)
-	send := func() {
+	// Each turn names a model its own profile allows, so the request check passes it.
+	send := func(model string) {
 		t.Helper()
+		turn := fmt.Sprintf(`{"type":"response.create","model":%q,"input":[],"tools":[{"type":"namespace","name":"collaboration","tools":[{"type":"function","name":"spawn_agent","description":"Spawns an agent.","parameters":{"properties":{"message":{"encrypted":true}}}}]}]}`, model)
 		if errWrite := conn.WriteMessage(websocket.TextMessage, []byte(turn)); errWrite != nil {
 			t.Fatalf("write websocket request: %v", errWrite)
 		}
@@ -188,9 +189,9 @@ func TestResponsesWebsocketFiltersAgentListWithEachTurnsProfile(t *testing.T) {
 			t.Fatalf("read websocket response: %v", errRead)
 		}
 	}
-	send()
+	send(profileGPTModel)
 	provider.set(`["ap-handler-claude-*"]`)
-	send()
+	send(profileClaudeModel)
 
 	payloads := executor.Payloads()
 	if len(payloads) != 2 {
