@@ -81,7 +81,7 @@ func (h *BaseAPIHandler) checkRequestAccess(ctx context.Context, requestedModel,
 		return nil
 	}
 	accessprofile.LogRefusal(requestCheckRoute(ctx, execOptions.Path), reason)
-	return unknownModelError(requestedModel)
+	return UnknownModelError(requestedModel)
 }
 
 // RefuseSteeringTurn applies the request check to a Responses WebSocket turn that does
@@ -94,7 +94,7 @@ func RefuseSteeringTurn(profile accessprofile.Profile, routedName, requestedMode
 		return nil
 	}
 	accessprofile.LogRefusal("responses websocket turn", reason)
-	return unknownModelError(requestedModel)
+	return UnknownModelError(requestedModel)
 }
 
 // RefusesModel reports whether the request check refuses routedModel for the caller of

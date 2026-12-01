@@ -1,10 +1,14 @@
 package openai
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +22,8 @@ import (
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
 
 const requestCheckWebsocketModel = "rc-ws-model"
@@ -188,5 +194,252 @@ func TestResponsesSteeringTurnRefusedForItsOwnPayload(t *testing.T) {
 	}
 	if got := harness.upstreamSteers.Load(); got != 0 {
 		t.Fatalf("upstream steers = %d, want 0", got)
+	}
+}
+
+const mediaCheckProvider = "mediachecktest"
+
+// mediaCheckExecutor records every upstream call of the media routes.
+type mediaCheckExecutor struct {
+	calls  atomic.Int32
+	mu     sync.Mutex
+	models []string
+}
+
+func (e *mediaCheckExecutor) Identifier() string { return mediaCheckProvider }
+
+func (e *mediaCheckExecutor) Execute(_ context.Context, _ *coreauth.Auth, req coreexecutor.Request, _ coreexecutor.Options) (coreexecutor.Response, error) {
+	e.calls.Add(1)
+	e.mu.Lock()
+	e.models = append(e.models, req.Model)
+	e.mu.Unlock()
+	return coreexecutor.Response{Payload: []byte(`{"data":[]}`)}, nil
+}
+
+func (e *mediaCheckExecutor) ExecuteStream(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (*coreexecutor.StreamResult, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (e *mediaCheckExecutor) CountTokens(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
+	return coreexecutor.Response{}, errors.New("not implemented")
+}
+
+func (e *mediaCheckExecutor) Refresh(_ context.Context, auth *coreauth.Auth) (*coreauth.Auth, error) {
+	return auth, nil
+}
+
+func (e *mediaCheckExecutor) HttpRequest(context.Context, *coreauth.Auth, *http.Request) (*http.Response, error) {
+	return nil, errors.New("not implemented")
+}
+
+// mediaCheckHarness serves the media routes for callers the built-in key check
+// accepted, with the profiles of cfg and an upstream that records its calls.
+type mediaCheckHarness struct {
+	exec     *mediaCheckExecutor
+	cfg      *sdkconfig.SDKConfig
+	router   *gin.Engine
+	clientID string
+}
+
+func newMediaCheckHarness(t *testing.T, models ...*registry.ModelInfo) *mediaCheckHarness {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	harness := &mediaCheckHarness{
+		exec: &mediaCheckExecutor{},
+		cfg: &sdkconfig.SDKConfig{
+			APIKeys: []string{"k-limited", "k-all"},
+			AccessProfiles: map[string]config.AccessProfile{
+				"limited": {APIKeys: []string{"k-limited"}, Models: []string{"allowed-*"}},
+			},
+		},
+		clientID: "media-check-" + t.Name(),
+	}
+	manager := coreauth.NewManager(nil, nil, nil)
+	manager.RegisterExecutor(harness.exec)
+	if _, errRegister := manager.Register(context.Background(), &coreauth.Auth{ID: harness.clientID, Provider: mediaCheckProvider, Status: coreauth.StatusActive}); errRegister != nil {
+		t.Fatal(errRegister)
+	}
+	registry.GetGlobalRegistry().RegisterClient(harness.clientID, mediaCheckProvider, models)
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(harness.clientID) })
+
+	h := NewOpenAIAPIHandler(handlers.NewBaseAPIHandlers(harness.cfg, manager))
+	harness.router = gin.New()
+	harness.router.Use(func(c *gin.Context) {
+		builtInCaller(c, strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer "))
+	})
+	harness.router.POST("/v1/images/generations", h.ImagesGenerations)
+	harness.router.POST("/v1/images/edits", h.ImagesEdits)
+	harness.router.POST("/v1/audio/speech", h.AudioSpeech)
+	harness.router.POST("/v1/videos", h.XAIVideosGenerations)
+	harness.router.GET("/v1/videos/:request_id", h.XAIVideosRetrieve)
+	harness.router.POST("/openai/v1/videos", h.VideosCreate)
+	harness.router.GET("/openai/v1/videos/:video_id", h.VideosRetrieve)
+	harness.router.GET("/openai/v1/videos/:video_id/content", h.VideosContent)
+	return harness
+}
+
+func (h *mediaCheckHarness) allow(patterns ...string) {
+	h.cfg.AccessProfiles["limited"] = config.AccessProfile{APIKeys: []string{"k-limited"}, Models: patterns}
+}
+
+func (h *mediaCheckHarness) unregister() {
+	registry.GetGlobalRegistry().UnregisterClient(h.clientID)
+}
+
+func (h *mediaCheckHarness) serve(key, method, path, contentType string, body []byte) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+key)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	rr := httptest.NewRecorder()
+	h.router.ServeHTTP(rr, req)
+	return rr
+}
+
+func (h *mediaCheckHarness) post(key, path, body string) *httptest.ResponseRecorder {
+	return h.serve(key, http.MethodPost, path, "application/json", []byte(body))
+}
+
+func expectSameAnswer(t *testing.T, label string, refused, unknown *httptest.ResponseRecorder, refusedName, unknownName string) {
+	t.Helper()
+	if refused.Code != unknown.Code || refused.Body.String() != strings.ReplaceAll(unknown.Body.String(), unknownName, refusedName) {
+		t.Errorf("%s: refused %d %s, unknown %d %s", label, refused.Code, refused.Body.String(), unknown.Code, unknown.Body.String())
+	}
+}
+
+func TestImagesRequestCheckAnswersRoutingErrorForCodexImageModel(t *testing.T) {
+	harness := newMediaCheckHarness(t, &registry.ModelInfo{ID: "gpt-image-2"})
+	harness.allow("allowed-*")
+	refused := harness.post("k-limited", "/v1/images/generations", `{"prompt":"a cat"}`)
+	explicit := harness.post("k-limited", "/v1/images/generations", `{"model":"gpt-image-2","prompt":"a cat"}`)
+	if harness.exec.calls.Load() != 0 {
+		t.Fatal("a refused image model reached upstream")
+	}
+	harness.allow("gpt-image-2")
+	if rr := harness.post("k-limited", "/v1/images/generations", `{"prompt":"a cat"}`); rr.Code != http.StatusOK || harness.exec.calls.Load() != 1 {
+		t.Fatalf("default model inside the profile: %d %s", rr.Code, rr.Body.String())
+	}
+	harness.unregister()
+	unknown := harness.post("k-all", "/v1/images/generations", `{"prompt":"a cat"}`)
+	if unknown.Code != http.StatusBadRequest {
+		t.Fatalf("unknown model answer: %d %s", unknown.Code, unknown.Body.String())
+	}
+	expectSameAnswer(t, "default model", refused, unknown, "gpt-image-2", "gpt-image-2")
+	expectSameAnswer(t, "named model", explicit, unknown, "gpt-image-2", "gpt-image-2")
+}
+
+func TestImagesRequestCheckAnswersUnsupportedForServedImageModel(t *testing.T) {
+	compat := &registry.ModelInfo{ID: "rc-compat-image", Type: registry.OpenAIImageModelType}
+	harness := newMediaCheckHarness(t, compat)
+	refused := harness.post("k-limited", "/v1/images/generations", `{"model":"rc-compat-image","prompt":"a cat"}`)
+	if harness.exec.calls.Load() != 0 {
+		t.Fatal("a refused image model reached upstream")
+	}
+	harness.allow("rc-compat-image")
+	// The fake upstream returns no image, so only the upstream call is asserted.
+	if rr := harness.post("k-limited", "/v1/images/generations", `{"model":"rc-compat-image","prompt":"a cat"}`); harness.exec.calls.Load() != 1 {
+		t.Fatalf("allowed compat model did not reach upstream: %d %s", rr.Code, rr.Body.String())
+	}
+	harness.unregister()
+	unknown := harness.post("k-all", "/v1/images/generations", `{"model":"rc-compat-image","prompt":"a cat"}`)
+	expectSameAnswer(t, "compat model", refused, unknown, "rc-compat-image", "rc-compat-image")
+	if !strings.Contains(unknown.Body.String(), "is not supported") {
+		t.Fatalf("unknown compat model answer: %s", unknown.Body.String())
+	}
+}
+
+func multipartImageEdit(t *testing.T, fields [][2]string) ([]byte, string) {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, field := range fields {
+		if errWrite := writer.WriteField(field[0], field[1]); errWrite != nil {
+			t.Fatal(errWrite)
+		}
+	}
+	part, errCreate := writer.CreateFormFile("image", "cat.png")
+	if errCreate != nil {
+		t.Fatal(errCreate)
+	}
+	_, _ = part.Write([]byte("\x89PNG\r\n\x1a\n"))
+	if errClose := writer.Close(); errClose != nil {
+		t.Fatal(errClose)
+	}
+	return body.Bytes(), writer.FormDataContentType()
+}
+
+func TestImagesEditRequestCheckRefusesAmbiguousModelField(t *testing.T) {
+	harness := newMediaCheckHarness(t, &registry.ModelInfo{ID: "gpt-image-2"})
+	harness.allow("gpt-image-2")
+	for label, fields := range map[string][][2]string{
+		"duplicate":    {{"model", "gpt-image-2"}, {"model", "rc-hidden"}, {"prompt", "a cat"}},
+		"case variant": {{"model", "gpt-image-2"}, {"Model", "rc-hidden"}, {"prompt", "a cat"}},
+	} {
+		body, contentType := multipartImageEdit(t, fields)
+		before := harness.exec.calls.Load()
+		rr := harness.serve("k-limited", http.MethodPost, "/v1/images/edits", contentType, body)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "unknown provider for model gpt-image-2") {
+			t.Errorf("%s: %d %s", label, rr.Code, rr.Body.String())
+		}
+		if harness.exec.calls.Load() != before {
+			t.Fatalf("%s: reached upstream", label)
+		}
+		if rr := harness.serve("k-all", http.MethodPost, "/v1/images/edits", contentType, body); rr.Code != http.StatusOK {
+			t.Errorf("%s unrestricted: %d %s", label, rr.Code, rr.Body.String())
+		}
+	}
+	body, contentType := multipartImageEdit(t, [][2]string{{"model", "gpt-image-2"}, {"prompt", "a cat"}})
+	if rr := harness.serve("k-limited", http.MethodPost, "/v1/images/edits", contentType, body); rr.Code != http.StatusOK {
+		t.Errorf("single model field: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestSpeechRequestCheckChecksMappedModel(t *testing.T) {
+	harness := newMediaCheckHarness(t, &registry.ModelInfo{ID: "grok-tts"})
+	harness.allow("tts-1")
+	refused := harness.post("k-limited", "/v1/audio/speech", `{"model":"tts-1","input":"hi","voice":"alloy"}`)
+	if harness.exec.calls.Load() != 0 {
+		t.Fatal("a refused speech model reached upstream")
+	}
+	harness.allow("grok-tts")
+	for _, body := range []string{`{"model":"tts-1","input":"hi","voice":"alloy"}`, `{"input":"hi","voice":"alloy"}`} {
+		if rr := harness.post("k-limited", "/v1/audio/speech", body); rr.Code != http.StatusOK {
+			t.Fatalf("allowed speech %s: %d %s", body, rr.Code, rr.Body.String())
+		}
+	}
+	harness.unregister()
+	unknown := harness.post("k-all", "/v1/audio/speech", `{"model":"tts-1","input":"hi","voice":"alloy"}`)
+	if !strings.Contains(unknown.Body.String(), "unknown provider for model grok-tts") {
+		t.Fatalf("unknown speech answer: %d %s", unknown.Code, unknown.Body.String())
+	}
+	expectSameAnswer(t, "speech alias", refused, unknown, "grok-tts", "grok-tts")
+}
+
+func TestVideosRequestCheckChecksMappedModelAndSkipsRetrieval(t *testing.T) {
+	harness := newMediaCheckHarness(t, &registry.ModelInfo{ID: "grok-imagine-video"})
+	for _, request := range [][2]string{
+		{"/v1/videos", `{"prompt":"a cat"}`},
+		{"/openai/v1/videos", `{"prompt":"a cat"}`},
+		{"/openai/v1/videos", `{"model":"sora-2","prompt":"a cat"}`},
+	} {
+		rr := harness.post("k-limited", request[0], request[1])
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "unknown provider for model grok-imagine-video") {
+			t.Errorf("%s %s: %d %s", request[0], request[1], rr.Code, rr.Body.String())
+		}
+	}
+	if harness.exec.calls.Load() != 0 {
+		t.Fatal("a refused video model reached upstream")
+	}
+	for _, path := range []string{"/v1/videos/job-1", "/openai/v1/videos/job-1", "/openai/v1/videos/job-1/content"} {
+		before := harness.exec.calls.Load()
+		harness.serve("k-limited", http.MethodGet, path, "", nil)
+		if harness.exec.calls.Load() != before+1 {
+			t.Errorf("%s: retrieval did not reach upstream", path)
+		}
+	}
+	harness.allow("grok-imagine-video")
+	if rr := harness.post("k-limited", "/v1/videos", `{"prompt":"a cat"}`); rr.Code != http.StatusOK {
+		t.Fatalf("allowed video: %d %s", rr.Code, rr.Body.String())
 	}
 }

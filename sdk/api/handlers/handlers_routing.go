@@ -202,7 +202,7 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 	providers = RegisteredModelProviders(resolvedModelName, baseModel)
 
 	if len(providers) == 0 {
-		return nil, "", unknownModelError(modelName)
+		return nil, "", UnknownModelError(modelName)
 	}
 
 	// The thinking suffix is preserved in the model name itself, so no
@@ -210,12 +210,12 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 	return providers, resolvedModelName, nil
 }
 
-// unknownModelError is the error routing returns for a model it cannot route. It is
+// UnknownModelError is the error routing returns for a model it cannot route. It is
 // reported as a request error so streaming clients receive an actionable message
 // instead of a gateway failure they would keep retrying. 400 is used rather than 404
 // to keep it distinguishable from an unregistered HTTP route. The access profile
 // request check answers a refused model with it too.
-func unknownModelError(modelName string) *interfaces.ErrorMessage {
+func UnknownModelError(modelName string) *interfaces.ErrorMessage {
 	// The model name is client supplied, so it is inserted through ojson rather than
 	// formatted into the JSON literal: an unescaped quote would otherwise corrupt the
 	// body or let the caller overwrite the error code.
