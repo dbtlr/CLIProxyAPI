@@ -167,11 +167,13 @@
 // on, which is the name a catalog lists for that model.
 //
 //   - It is the name after the route's own mapping of the requested name. An image
-//     request without a model is checked as "gpt-image-2", a Sora video name as
-//     "grok-imagine-video", "tts-1" and the other speech aliases as "grok-tts", and a
-//     Claude listing id as the name it decodes to. Every other name is checked as the
-//     route passes it on. A route that accepts several names for one model allows
-//     each of them exactly when the profile allows the model they map to.
+//     request without a model is checked as "gpt-image-2", a video request without a
+//     model as the route's default, a Sora video name as "grok-imagine-video", a
+//     speech request without a model, "tts-1" and the other speech aliases as
+//     "grok-tts", and a Claude listing id as the name it decodes to. Every other name
+//     is checked as the route passes it on. A route that accepts several names for
+//     one model allows each of them exactly when the profile allows the model they
+//     map to.
 //   - A thinking suffix such as "(high)" is removed, unless the server routes the
 //     request on a model registered under the full suffixed name, in which case the
 //     full name is checked. A credential prefix is kept, unless the route's own
@@ -186,7 +188,8 @@
 //     in the profile matches the literal "auto".
 //
 // The other names are those the request body names in members the server forwards
-// upstream, each checked as written with a thinking suffix removed:
+// upstream, each checked exactly as written, thinking suffix included, because the
+// server forwards them as written:
 //
 //   - each string in a top-level "models" array;
 //   - the "model" of each entry of a top-level "fallbacks" array;
@@ -201,7 +204,9 @@
 // top-level "agent", one of the members listed above, or a member on the path to one
 // of them appears more than once, or under a name that differs only by case, is
 // refused. The server reads and rewrites only the first of duplicate members, so a
-// later one could reach the upstream unchecked.
+// later one could reach the upstream unchecked. The same holds for a multipart form,
+// such as an image edit, whose "model" field appears more than once or under a name
+// that differs only by case.
 //
 // The check runs before any upstream or plugin executor is invoked, before a model
 // router plugin's decision is acted on, and before a response is committed. It only
@@ -216,9 +221,13 @@
 //     today: status 400, and in the OpenAI format type "invalid_request_error", code
 //     "model_not_found" and param "model". Its message is "unknown provider for
 //     model " followed by the name the route passes to routing, as written: suffix
-//     kept and "auto" unresolved.
+//     kept and "auto" unresolved. A refused interactions agent gets this answer too,
+//     although an agent that is allowed never reaches that error.
 //   - A route that validates the model itself first, such as images, videos and
-//     speech, gives its own answer for an unsupported model.
+//     speech, answers a refused name as it would if the server did not serve that
+//     model: with its own unsupported-model answer where its validation depends on
+//     what the server serves, and otherwise, as for an alias such as "tts-1" that it
+//     always accepts and maps, with the routing error above.
 //   - A turn on an open Responses WebSocket gets the error event that connection
 //     sends for an unknown model.
 //   - Codex alpha search, which does not use shared routing, answers a refused named
