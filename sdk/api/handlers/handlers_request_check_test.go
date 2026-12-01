@@ -445,3 +445,19 @@ func TestRequestCheckRefusalLogNamesRouteAndCause(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestCheckUsesFullSuffixedNameRegisteredUnderCopilot(t *testing.T) {
+	cfg := requestCheckConfig()
+	cfg.AccessProfiles["exact"] = config.AccessProfile{APIKeys: []string{"k-exact"}, Models: []string{"rc-cp"}}
+	cfg.APIKeys = append(cfg.APIKeys, "k-exact")
+	handler, exec := newRequestCheckHandler(t, cfg, &registry.ModelInfo{ID: "rc-cp"})
+	copilotClient := "request-check-copilot-" + t.Name()
+	registry.GetGlobalRegistry().RegisterClient(copilotClient, "copilot", []*registry.ModelInfo{{ID: "rc-cp(high)"}})
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(copilotClient) })
+
+	errMsg := runExecute(handler, callerContext("k-exact", nil), modeExecute, "rc-cp(high)", `{}`)
+	expectUnknownModel(t, "copilot suffixed name", errMsg, "rc-cp(high)")
+	if got := exec.calls.Load(); got != 0 {
+		t.Fatalf("upstream calls = %d, want 0", got)
+	}
+}

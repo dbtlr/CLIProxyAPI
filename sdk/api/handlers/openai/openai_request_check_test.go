@@ -201,6 +201,26 @@ func TestResponsesSteeringTurnRefusedForItsOwnPayload(t *testing.T) {
 	}
 }
 
+func TestResponsesSteeringTurnAllowedForRestrictedCaller(t *testing.T) {
+	harness := newSteeringProfileHarness(t, `["rc-ws-*"]`)
+	conn := openSteeringTurn(t, harness)
+
+	for label, steer := range map[string]string{
+		"no model":     `{"type":"response.steer","previous_response_id":"r1","input":"x"}`,
+		"stream model": `{"type":"response.steer","previous_response_id":"r1","model":"` + requestCheckWebsocketModel + `","input":"x"}`,
+	} {
+		writeTurn(t, conn, steer)
+		select {
+		case forwarded := <-harness.steered:
+			if !strings.Contains(forwarded, `"input":"x"`) {
+				t.Fatalf("%s: forwarded frame %s", label, forwarded)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: allowed steering turn did not reach upstream", label)
+		}
+	}
+}
+
 const mediaCheckProvider = "mediachecktest"
 
 // mediaCheckExecutor records every upstream call of the media routes.
