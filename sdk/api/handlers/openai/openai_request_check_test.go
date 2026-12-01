@@ -384,6 +384,17 @@ func TestResponsesSteeringFrameOfAnotherProviderUsesDefaultProfile(t *testing.T)
 	expectSteerNotForwarded(t, harness, "model outside the default profile")
 }
 
+func TestResponsesSteeringFrameModelCheckedWithoutThinkingSuffix(t *testing.T) {
+	harness := newSteeringProfileHarness(t, `["`+requestCheckWebsocketModel+`"]`)
+	conn := openSteeringTurn(t, harness)
+
+	writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":"`+requestCheckWebsocketModel+`(high)","input":"x"}`)
+	expectSteerForwarded(t, harness, "allowed model with a suffix")
+	writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":"gpt-5(high)","input":"x"}`)
+	expectUnknownModelEvent(t, "disallowed model with a suffix", readTurnOutcome(conn), "gpt-5(high)")
+	expectSteerNotForwarded(t, harness, "disallowed model with a suffix")
+}
+
 func TestResponsesSteeringFrameNonStringModelNamedByItsJSON(t *testing.T) {
 	harness := newSteeringProfileHarness(t, `["rc-ws-*"]`)
 	conn := openSteeringTurn(t, harness)
