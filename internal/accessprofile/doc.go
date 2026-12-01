@@ -1,5 +1,5 @@
-// Package accessprofile resolves which access profile a caller has and applies it
-// to model catalogs.
+// Package accessprofile resolves which access profile a caller has, applies it to
+// model catalogs, and defines the request check that refuses a model outside it.
 //
 // # What a profile guarantees
 //
@@ -8,13 +8,16 @@
 // its detail is answered exactly as a request for a model that does not exist. The
 // fields listed under "References" never name it.
 //
+// A caller whose profile does not allow a model cannot have the server call that
+// model on its behalf, through any route a client API key can reach. The section
+// "Refusing a request" says how, and lists what stays outside this guarantee.
+//
 // A caller whose profile is unrestricted receives each catalog byte for byte as it
-// would have been produced without this package.
+// would have been produced without this package, and every request is handled as
+// it would have been without the request check.
 //
 // # What it does not guarantee
 //
-//   - Refusing a request for a model outside the caller's profile is a separate check
-//     and is not part of this package.
 //   - Only the fields listed under "References" are examined for the names of other
 //     models. Every other field of a kept entry, and every field beside the list, is
 //     returned as written, including text that mentions a model and fields a plugin
@@ -153,4 +156,73 @@
 //     Responses model list handler, which no route in this repository mounts.
 //   - The model list injected into Codex requests for spawning agents is filtered per
 //     caller after its shared cache, in both its entries and its rendered text.
+//
+// # Refusing a request
+//
+// The request check compares one name, the routed name, with the caller's profile
+// using Allows. The routed name is the model name the server routes the request on,
+// which is the name a catalog lists for that model:
+//
+//   - It is the name after the route's own mapping of the requested name. An image
+//     request without a model is checked as "gpt-image-2", video names as
+//     "grok-imagine-video", "tts-1" and the other speech aliases as "grok-tts", and a
+//     Claude listing id as the name it decodes to. A route that accepts several names
+//     for one model therefore allows each of them exactly when the profile allows the
+//     model they map to.
+//   - A thinking suffix such as "(high)" is removed. A credential prefix is kept.
+//   - On /v1beta/interactions, an "agent" name is checked as a model name. No catalog
+//     lists agents, so a restricted caller can use an agent only when a pattern in its
+//     profile names it.
+//   - "auto" is checked on the model it resolves to. Where the server routes a request
+//     without resolving "auto", the name is checked as written, so the request is
+//     allowed only when a pattern in the profile matches the literal "auto".
+//
+// The check runs before any upstream or plugin executor is invoked, and before a
+// model router plugin's decision is acted on. It only reads the request: payload
+// translation and payload configuration run afterwards, unchanged.
+//
+// A request for a model the profile does not allow is answered exactly as a request
+// for a model the server cannot route: HTTP 400, type "invalid_request_error", code
+// "model_not_found", param "model", and the message "unknown provider for model "
+// followed by the requested name. A refusal is logged with the requested name and the
+// route. The client API key is never logged.
+//
+// Where the check applies:
+//
+//   - Every request that reaches the shared execute functions of the API handlers,
+//     streaming and not, including count_tokens, images, videos, speech, the Gemini
+//     generate routes, /v1beta/interactions, and requests from a plugin through the
+//     host model functions. A plugin request that carries no client API key gets the
+//     default profile.
+//   - A Responses WebSocket turn that is not sent through those functions. With Codex
+//     response steering, later turns on a connection skip them and cannot change the
+//     model. Each such turn is checked on the connection's model against the profile
+//     of the turn's own authentication, so a reload that removes the model refuses
+//     the next turn.
+//   - Codex alpha search, which calls upstream directly. A named model is checked on
+//     its routed name. A request that names no model is refused for a restricted
+//     caller, with the route response below.
+//
+// Some routes call a model in a way the check cannot see. A restricted caller is
+// refused on each of them, and an unrestricted caller is served as before:
+//
+//   - /v1/live and every /v1/realtime route that starts, joins or observes a call.
+//   - /v1/realtime/client_secrets and /v1/realtime/sessions. The token they issue lets
+//     a client call a model without a client API key.
+//   - The MuseCode relay routes /muse-code/search, /muse-code/browser_open and
+//     /muse-code/config. The MuseCode model list stays available and is filtered.
+//
+// The route response is HTTP 403 with the JSON body
+// {"error":{"message":"this endpoint is not available for this API key","type":
+// "permission_error","code":"access_profile_denied"}}. It does not depend on the
+// model requested.
+//
+// The request check does not cover:
+//
+//   - Renaming after the check. A model router plugin's target model, alias pools,
+//     alias mappings and plugin interceptors can change the model that is called.
+//     These are operator configuration.
+//   - Routes reached only with the management password, including the credential
+//     verify and API-call tools.
+//   - Home mode, and routes that a program embedding the server registers itself.
 package accessprofile
