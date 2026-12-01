@@ -204,9 +204,11 @@
 // top-level "agent", one of the members listed above, or a member on the path to one
 // of them appears more than once, or under a name that differs only by case, is
 // refused. The server reads and rewrites only the first of duplicate members, so a
-// later one could reach the upstream unchecked. The same holds for a multipart form,
-// such as an image edit, whose "model" field appears more than once or under a name
-// that differs only by case.
+// later one could reach the upstream unchecked. The same holds for a multipart form
+// the server forwards upstream, such as an image edit, whose "model" field appears
+// more than once, as a value or a file part, or under a name that differs only by
+// case. The video create form is not forwarded: the server builds a JSON body from
+// fixed fields of it.
 //
 // The check runs before any upstream or plugin executor is invoked, before a model
 // router plugin's decision is acted on, and before a response is committed. It only
@@ -233,8 +235,9 @@
 //   - Codex alpha search, which does not use shared routing, answers a refused named
 //     model with status 400 and the OpenAI-format body above.
 //
-// A refusal is logged with the requested name and the route. The client API key is
-// never logged.
+// A refusal is logged with the requested name, what was refused, and the route: the
+// method and path of the HTTP request, or "plugin host" for a request from a plugin
+// through the host model functions. The client API key is never logged.
 //
 // Where the check applies:
 //
@@ -250,7 +253,10 @@
 //     model. Each such turn is checked on the routed name of the turn that opened the
 //     upstream stream it continues, and its payload on the other names and duplicate
 //     members as a request body is, against the profile of the turn's own
-//     authentication. A reload that removes the model refuses the next turn.
+//     authentication. When the payload names a top-level "model" other than the name
+//     the opening turn requested, that model is checked too, with its thinking suffix
+//     removed as for a routed name. A reload that removes the model refuses the next
+//     turn.
 //   - Codex alpha search, which calls upstream directly. A named model is checked on
 //     its routed name. A request that names no model, or whose "model" member appears
 //     more than once or under a name that differs only by case, is refused for a
