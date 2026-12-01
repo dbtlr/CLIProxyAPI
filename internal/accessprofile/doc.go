@@ -206,9 +206,10 @@
 // refused. The server reads and rewrites only the first of duplicate members, so a
 // later one could reach the upstream unchecked. The same holds for a multipart form
 // the server forwards upstream, such as an image edit, whose "model" field appears
-// more than once, as a value or a file part, or under a name that differs only by
-// case. The video create form is not forwarded: the server builds a JSON body from
-// fixed fields of it.
+// more than once or under a name that differs only by case, and for one that has a
+// file part named "model", ignoring case, even as its only "model" field: the server
+// writes "model" as a value and forwards the file part beside it. The video create
+// form is not forwarded: the server builds a JSON body from fixed fields of it.
 //
 // The check runs before any upstream or plugin executor is invoked, before a model
 // router plugin's decision is acted on, and before a response is committed. It only
@@ -236,8 +237,9 @@
 //     model with status 400 and the OpenAI-format body above.
 //
 // A refusal is logged with the requested name, what was refused, and the route: the
-// method and path of the HTTP request, or "plugin host" for a request from a plugin
-// through the host model functions. The client API key is never logged.
+// method and path of the HTTP request, or for a request from a plugin through the
+// host model functions "plugin host", followed by the path the plugin gives when it
+// gives one. The client API key is never logged.
 //
 // Where the check applies:
 //
