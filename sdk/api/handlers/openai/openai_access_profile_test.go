@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,13 +117,23 @@ func TestPrepareCodexMultiAgentV2ToolsUsesTheCallerProfile(t *testing.T) {
 }
 
 // switchingProfileProvider stands in for the built-in key check and attaches the
-// profile currently set, so a test can change it between turns.
+// profile currently set, so a test can change it between turns. With no patterns
+// set it attaches none, as the check does for a snapshot without profiles. calls
+// counts its authentications. A non-empty name makes it stand in for another access
+// provider under that name instead.
 type switchingProfileProvider struct {
 	mu       sync.Mutex
 	patterns string
+	name     string
+	calls    atomic.Int32
 }
 
-func (*switchingProfileProvider) Identifier() string { return sdkaccess.DefaultAccessProviderName }
+func (p *switchingProfileProvider) Identifier() string {
+	if p.name != "" {
+		return p.name
+	}
+	return sdkaccess.DefaultAccessProviderName
+}
 
 func (p *switchingProfileProvider) set(patterns string) {
 	p.mu.Lock()
@@ -131,13 +142,14 @@ func (p *switchingProfileProvider) set(patterns string) {
 }
 
 func (p *switchingProfileProvider) Authenticate(context.Context, *http.Request) (*sdkaccess.Result, *sdkaccess.AuthError) {
+	p.calls.Add(1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return &sdkaccess.Result{
-		Provider:  sdkaccess.DefaultAccessProviderName,
-		Principal: "k-gpt",
-		Metadata:  map[string]string{"source": "authorization", accessprofile.MetadataKey: p.patterns},
-	}, nil
+	metadata := map[string]string{"source": "authorization"}
+	if p.patterns != "" {
+		metadata[accessprofile.MetadataKey] = p.patterns
+	}
+	return &sdkaccess.Result{Provider: p.Identifier(), Principal: "k-gpt", Metadata: metadata}, nil
 }
 
 func TestResponsesWebsocketFiltersAgentListWithEachTurnsProfile(t *testing.T) {
@@ -178,9 +190,10 @@ func TestResponsesWebsocketFiltersAgentListWithEachTurnsProfile(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 
-	turn := fmt.Sprintf(`{"type":"response.create","model":%q,"input":[],"tools":[{"type":"namespace","name":"collaboration","tools":[{"type":"function","name":"spawn_agent","description":"Spawns an agent.","parameters":{"properties":{"message":{"encrypted":true}}}}]}]}`, profileGPTModel)
-	send := func() {
+	// Each turn names a model its own profile allows, so the request check passes it.
+	send := func(model string) {
 		t.Helper()
+		turn := fmt.Sprintf(`{"type":"response.create","model":%q,"input":[],"tools":[{"type":"namespace","name":"collaboration","tools":[{"type":"function","name":"spawn_agent","description":"Spawns an agent.","parameters":{"properties":{"message":{"encrypted":true}}}}]}]}`, model)
 		if errWrite := conn.WriteMessage(websocket.TextMessage, []byte(turn)); errWrite != nil {
 			t.Fatalf("write websocket request: %v", errWrite)
 		}
@@ -188,9 +201,9 @@ func TestResponsesWebsocketFiltersAgentListWithEachTurnsProfile(t *testing.T) {
 			t.Fatalf("read websocket response: %v", errRead)
 		}
 	}
-	send()
+	send(profileGPTModel)
 	provider.set(`["ap-handler-claude-*"]`)
-	send()
+	send(profileClaudeModel)
 
 	payloads := executor.Payloads()
 	if len(payloads) != 2 {

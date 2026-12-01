@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +16,9 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
@@ -147,10 +150,49 @@ func (s *responsesLocalInterrupt) takeClaimed() []byte {
 	}
 }
 
+// steerModelCheck refuses, for a restricted caller, a response.steer frame whose own
+// "model" is not allowed by both the profile of the connection's authentication and
+// the caller's profile in the current config. The executor checks a steering frame
+// on the stream's model and then forwards the frame as sent, so a frame naming a
+// model outside the profile must not reach it.
+type steerModelCheck struct {
+	// connection is the profile the connection was authenticated with at upgrade.
+	connection accessprofile.Profile
+	// current returns the caller's profile in the current config.
+	current func() accessprofile.Profile
+	route   string
+}
+
+// refuse returns the unknown model error for a response.steer frame it refuses. It
+// returns nil for every frame of an unrestricted caller without reading it.
+func (s *steerModelCheck) refuse(frameType string, payload []byte) *interfaces.ErrorMessage {
+	if s == nil || frameType != "response.steer" {
+		return nil
+	}
+	current := s.current()
+	if s.connection.Unrestricted() && current.Unrestricted() {
+		return nil
+	}
+	model := ojson.GetBytesNoCopy(payload, "model")
+	if !model.Exists() {
+		return nil
+	}
+	name := model.Raw
+	if model.Type == ojson.String {
+		name = model.String()
+		checked := handlers.AccessCheckName(name)
+		if s.connection.Allows(checked) && current.Allows(checked) {
+			return nil
+		}
+	}
+	accessprofile.LogRefusal(s.route, name, "steering frame model "+strconv.Quote(name))
+	return handlers.UnknownModelError(name)
+}
+
 // readResponsesWebsocketInput is the only downstream reader. Interrupts are
 // handled immediately so they are not queued behind an active response.
 // The bounded queue backpressures clients instead of retaining unlimited input.
-func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, interrupt func([]byte) error, local *responsesLocalInterrupt, writer *responsesWebsocketWriter, timeline websocketTimelineAppender, epoch *atomic.Uint64) (<-chan cliproxyexecutor.WebsocketInput, <-chan struct{}) {
+func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, interrupt func([]byte) error, steerCheck *steerModelCheck, local *responsesLocalInterrupt, writer *responsesWebsocketWriter, timeline websocketTimelineAppender, epoch *atomic.Uint64) (<-chan cliproxyexecutor.WebsocketInput, <-chan struct{}) {
 	input := make(chan cliproxyexecutor.WebsocketInput, 16)
 	done := make(chan struct{})
 	go func() {
@@ -166,9 +208,13 @@ func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCause
 			if kind != websocket.TextMessage && kind != websocket.BinaryMessage {
 				continue
 			}
+			frameType := ""
+			if json.Valid(payload) {
+				frameType = ojson.GetBytesNoCopy(payload, "type").String()
+			}
 			// Control frames bypass response.create normalization. The original
 			// response_id, mode, and extension fields must reach upstream unchanged.
-			if json.Valid(payload) && ojson.GetBytesNoCopy(payload, "type").String() == "response.interrupt" {
+			if frameType == "response.interrupt" {
 				appendResponsesInterruptDiagnostic(timeline, payload, "")
 				errInterrupt := interrupt(payload)
 				switch {
@@ -192,6 +238,14 @@ func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCause
 					}
 					continue
 				}
+			}
+			// A refused steering frame is answered here and never forwarded.
+			if errMsg := steerCheck.refuse(frameType, payload); errMsg != nil {
+				if _, errWrite := writeResponsesWebsocketError(writer, nil, errMsg); errWrite != nil {
+					cancel(errWrite)
+					return
+				}
+				continue
 			}
 			message := cliproxyexecutor.WebsocketInput{Payload: payload, Epoch: msgEpoch}
 			select {

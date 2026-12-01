@@ -340,8 +340,8 @@ func isOpenAICompatImagesModel(model string) bool {
 	return info != nil && info.Type == registry.OpenAIImageModelType
 }
 
-func rejectUnsupportedImagesModel(c *gin.Context, model string) bool {
-	if isSupportedImagesModel(model) {
+func (h *OpenAIAPIHandler) rejectUnsupportedImagesModel(c *gin.Context, model string) bool {
+	if isSupportedImagesModel(model) && !h.refusesServedImagesModel(c, model) {
 		return false
 	}
 
@@ -803,7 +803,7 @@ func (h *OpenAIAPIHandler) ImagesGenerations(c *gin.Context) {
 	if imageModel == "" {
 		imageModel = defaultImagesToolModel
 	}
-	if rejectUnsupportedImagesModel(c, imageModel) {
+	if h.rejectUnsupportedImagesModel(c, imageModel) {
 		return
 	}
 
@@ -920,7 +920,7 @@ func (h *OpenAIAPIHandler) imagesEditsFromMultipart(c *gin.Context) {
 	if imageModel == "" {
 		imageModel = defaultImagesToolModel
 	}
-	if rejectUnsupportedImagesModel(c, imageModel) {
+	if h.rejectUnsupportedImagesModel(c, imageModel) || h.refuseAmbiguousImagesModelField(c, form, imageModel) {
 		return
 	}
 
@@ -1096,7 +1096,7 @@ func (h *OpenAIAPIHandler) imagesEditsFromJSON(c *gin.Context) {
 	if imageModel == "" {
 		imageModel = defaultImagesToolModel
 	}
-	if rejectUnsupportedImagesModel(c, imageModel) {
+	if h.rejectUnsupportedImagesModel(c, imageModel) {
 		return
 	}
 
