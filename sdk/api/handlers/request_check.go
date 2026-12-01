@@ -70,7 +70,7 @@ func (h *BaseAPIHandler) checkRequestAccess(ctx context.Context, requestedModel,
 	if decision.ExecutorPluginID != "" || decision.Provider != "" || strings.TrimSpace(execOptions.ForcedProvider) != "" {
 		routed = strings.TrimSpace(requestedModel)
 	}
-	checkName := accessCheckName(routed)
+	checkName := AccessCheckName(routed)
 	if recorder != nil {
 		recorder.mu.Lock()
 		recorder.name = checkName
@@ -105,7 +105,7 @@ func (h *BaseAPIHandler) RefusesModel(c *gin.Context, routedModel string) bool {
 	if profile.Unrestricted() {
 		return false
 	}
-	checkName := accessCheckName(routedModel)
+	checkName := AccessCheckName(routedModel)
 	if profile.Allows(checkName) {
 		return false
 	}
@@ -122,10 +122,10 @@ func (h *BaseAPIHandler) RestrictedCaller(c *gin.Context) bool {
 	return !accessprofile.FromGin(c, h.CurrentConfig()).Unrestricted()
 }
 
-// accessCheckName returns the name the request check compares for a routed name: the
+// AccessCheckName returns the name the request check compares for a routed name: the
 // name without its thinking suffix, unless routing uses a model registered under the
 // full suffixed name.
-func accessCheckName(routed string) string {
+func AccessCheckName(routed string) string {
 	routed = strings.TrimSpace(routed)
 	parsed := thinking.ParseSuffix(routed)
 	if !parsed.HasSuffix {

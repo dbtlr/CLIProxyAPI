@@ -3,6 +3,7 @@ package accessprofile
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
@@ -97,6 +98,22 @@ func (p Profile) refusesEntryModels(list ojson.Result) (string, bool) {
 		return !refused
 	})
 	return reason, refused
+}
+
+// RequestModel returns the top-level "model" a JSON request body names. ok is false
+// when the body names no model, or holds "model" more than once or under a name that
+// differs only by case, because readers would not agree on it.
+func RequestModel(body []byte) (model string, ok bool) {
+	root := ojson.ParseBytes(body)
+	if !root.IsObject() || ambiguousMember(root, modelMembers) != "" {
+		return "", false
+	}
+	value := root.Get("model")
+	if value.Type != ojson.String {
+		return "", false
+	}
+	model = strings.TrimSpace(value.String())
+	return model, model != ""
 }
 
 // AmbiguousFormValue reports whether a form holds field more than once, or under a

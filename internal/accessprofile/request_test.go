@@ -172,3 +172,21 @@ func TestRefuseRestrictedServesUnrestrictedCaller(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestModel(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"model":"gpt-5","query":"x"}`: "gpt-5",
+		`{"model":" gpt-5 "}`:           "gpt-5",
+	} {
+		if got, ok := accessprofile.RequestModel([]byte(body)); !ok || got != want {
+			t.Errorf("RequestModel(%s) = %q, %v", body, got, ok)
+		}
+	}
+	for _, body := range []string{
+		`{"query":"x"}`, `{"model":""}`, `{"model":7}`, `{"model":"a","model":"b"}`, `{"Model":"a"}`, `not json`, `["a"]`,
+	} {
+		if got, ok := accessprofile.RequestModel([]byte(body)); ok {
+			t.Errorf("RequestModel(%s) = %q, want no model", body, got)
+		}
+	}
+}
