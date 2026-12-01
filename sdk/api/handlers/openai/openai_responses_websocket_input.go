@@ -151,43 +151,42 @@ func (s *responsesLocalInterrupt) takeClaimed() []byte {
 }
 
 // steerModelCheck refuses, for a restricted caller, a response.steer frame whose own
-// "model" differs from the model of the connection's latest response.create. The
-// executor checks a steering frame on the stream's model and then forwards the frame
-// as sent, so a frame naming another model must not reach it. Only the reader, which
-// sees frames in order, uses it.
+// "model" is not allowed by both the profile of the connection's authentication and
+// the caller's profile in the current config. The executor checks a steering frame
+// on the stream's model and then forwards the frame as sent, so a frame naming a
+// model outside the profile must not reach it.
 type steerModelCheck struct {
 	// connection is the profile the connection was authenticated with at upgrade.
 	connection accessprofile.Profile
-	// current returns the profile of the connection's key in the current config.
-	current     func() accessprofile.Profile
-	route       string
-	createModel string
+	// current returns the caller's profile in the current config.
+	current func() accessprofile.Profile
+	route   string
 }
 
-func (s *steerModelCheck) restricted() bool {
-	return !s.connection.Unrestricted() || !s.current().Unrestricted()
-}
-
-// refuse remembers the model of a response.create frame and returns the unknown
-// model error for a response.steer frame it refuses. It returns nil for every frame
-// of an unrestricted caller without reading it.
+// refuse returns the unknown model error for a response.steer frame it refuses. It
+// returns nil for every frame of an unrestricted caller without reading it.
 func (s *steerModelCheck) refuse(frameType string, payload []byte) *interfaces.ErrorMessage {
-	if s == nil || (frameType != wsRequestTypeCreate && frameType != "response.steer") || !s.restricted() {
+	if s == nil || frameType != "response.steer" {
+		return nil
+	}
+	current := s.current()
+	if s.connection.Unrestricted() && current.Unrestricted() {
 		return nil
 	}
 	model := ojson.GetBytesNoCopy(payload, "model")
-	if frameType == wsRequestTypeCreate {
-		if model.Type == ojson.String {
-			s.createModel = model.String()
+	if !model.Exists() {
+		return nil
+	}
+	name := model.Raw
+	if model.Type == ojson.String {
+		name = model.String()
+		checked := handlers.AccessCheckName(name)
+		if s.connection.Allows(checked) && current.Allows(checked) {
+			return nil
 		}
-		return nil
 	}
-	if !model.Exists() || (model.Type == ojson.String && s.createModel != "" &&
-		strings.EqualFold(strings.TrimSpace(model.String()), strings.TrimSpace(s.createModel))) {
-		return nil
-	}
-	accessprofile.LogRefusal(s.route, model.String(), "steering frame model "+strconv.Quote(model.String()))
-	return handlers.UnknownModelError(model.String())
+	accessprofile.LogRefusal(s.route, name, "steering frame model "+strconv.Quote(name))
+	return handlers.UnknownModelError(name)
 }
 
 // readResponsesWebsocketInput is the only downstream reader. Interrupts are

@@ -119,14 +119,21 @@ func TestPrepareCodexMultiAgentV2ToolsUsesTheCallerProfile(t *testing.T) {
 // switchingProfileProvider stands in for the built-in key check and attaches the
 // profile currently set, so a test can change it between turns. With no patterns
 // set it attaches none, as the check does for a snapshot without profiles. calls
-// counts its authentications.
+// counts its authentications. A non-empty name makes it stand in for another access
+// provider under that name instead.
 type switchingProfileProvider struct {
 	mu       sync.Mutex
 	patterns string
+	name     string
 	calls    atomic.Int32
 }
 
-func (*switchingProfileProvider) Identifier() string { return sdkaccess.DefaultAccessProviderName }
+func (p *switchingProfileProvider) Identifier() string {
+	if p.name != "" {
+		return p.name
+	}
+	return sdkaccess.DefaultAccessProviderName
+}
 
 func (p *switchingProfileProvider) set(patterns string) {
 	p.mu.Lock()
@@ -142,7 +149,7 @@ func (p *switchingProfileProvider) Authenticate(context.Context, *http.Request) 
 	if p.patterns != "" {
 		metadata[accessprofile.MetadataKey] = p.patterns
 	}
-	return &sdkaccess.Result{Provider: sdkaccess.DefaultAccessProviderName, Principal: "k-gpt", Metadata: metadata}, nil
+	return &sdkaccess.Result{Provider: p.Identifier(), Principal: "k-gpt", Metadata: metadata}, nil
 }
 
 func TestResponsesWebsocketFiltersAgentListWithEachTurnsProfile(t *testing.T) {

@@ -257,13 +257,16 @@
 //     members as a request body is, against the profile of the turn's own
 //     authentication. A reload that removes the model refuses the next turn.
 //   - A response.steer frame on such a connection, for a restricted caller: one that
-//     has a top-level "model" member is refused unless that member is a string equal,
-//     ignoring case and surrounding space, to the "model" of the connection's latest
-//     response.create, and is refused when no response.create has named a model yet.
-//     The refusal names the frame's own model. The caller is restricted when the
-//     profile the connection was authenticated with, or the profile its key has in
-//     the current config, is restricted, so a reload that restricts the key applies
-//     to the next frame.
+//     has a top-level "model" member is refused unless that member is a string that,
+//     with a thinking suffix treated as for the routed name, is allowed by both the
+//     profile the connection was authenticated with and the caller's profile in the
+//     current config. The current profile is
+//     resolved as rules 2 and 3 of FromRequest resolve it: for the built-in key
+//     check, the profile of the connection's key; for any other access provider or
+//     none, the default profile. The caller is restricted when either profile is
+//     restricted, so a reload that restricts the key applies to the next frame. The
+//     refusal names the frame's own model as written, and a model that is not a
+//     string by its JSON text, such as null.
 //   - Codex alpha search, which calls upstream directly. A named model is checked on
 //     its routed name. A request that names no model, or whose "model" member appears
 //     more than once or under a name that differs only by case, is refused for a

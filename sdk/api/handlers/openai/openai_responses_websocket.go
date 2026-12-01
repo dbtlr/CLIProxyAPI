@@ -532,10 +532,14 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	var steerCheck *steerModelCheck
 	if codexResponseSteering {
 		connectionKey := usage.APIKeyFromContext(c.Request.Context())
+		connectionProvider := usage.AccessProviderFromContext(c.Request.Context())
 		steerCheck = &steerModelCheck{
 			connection: accessprofile.FromGin(c, h.CurrentConfig()),
-			current:    func() accessprofile.Profile { return accessprofile.For(h.CurrentConfig()).ForKey(connectionKey) },
-			route:      accessprofile.RequestRoute(c),
+			// With no metadata, the caller's profile resolves from the current config alone.
+			current: func() accessprofile.Profile {
+				return accessprofile.FromAuthentication(connectionProvider, connectionKey, nil, h.CurrentConfig())
+			},
+			route: accessprofile.RequestRoute(c),
 		}
 	}
 	input, inputDone := readResponsesWebsocketInput(socketCtx, cancelSocket, conn, func(payload []byte) error {

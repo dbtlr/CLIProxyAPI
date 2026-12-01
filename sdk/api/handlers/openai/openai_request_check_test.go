@@ -23,6 +23,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
 
@@ -102,7 +103,9 @@ func newSteeringProfileHarness(t *testing.T, patterns string) *steeringProfileHa
 			return
 		}
 		c.Set("accessMetadata", result.Metadata)
-		builtInCaller(c, result.Principal)
+		c.Set("userApiKey", result.Principal)
+		c.Set("accessProvider", result.Provider)
+		c.Request = c.Request.WithContext(usage.WithAccessProvider(usage.WithAPIKey(c.Request.Context(), result.Principal), result.Provider))
 		c.Next()
 	}, h.ResponsesWebsocket)
 	downstream := httptest.NewServer(router)
@@ -316,6 +319,80 @@ func TestResponsesSteeringFrameOwnModelRefusedAfterReloadRestrictsKey(t *testing
 	if got := harness.upstreamSteers.Load(); got != 0 {
 		t.Fatalf("upstream steers = %d, want 0", got)
 	}
+}
+
+// expectSteerNotForwarded fails when the upstream reads a steering frame soon.
+func expectSteerNotForwarded(t *testing.T, harness *steeringProfileHarness, label string) {
+	t.Helper()
+	select {
+	case forwarded := <-harness.steered:
+		t.Fatalf("%s: refused steering frame reached upstream: %s", label, forwarded)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestResponsesSteeringFrameNamingModelOfRefusedCreateRefused(t *testing.T) {
+	for label, create := range map[string]string{
+		"forbidden tool": `{"type":"response.create","model":"gpt-5","tools":[{"type":"image_generation","model":"gpt-image-2"}],"input":[]}`,
+		"case variant":   `{"type":"response.create","model":"gpt-5","Model":"rc-ws-model","input":[]}`,
+	} {
+		t.Run(label, func(t *testing.T) {
+			harness := newSteeringProfileHarness(t, `["rc-ws-*"]`)
+			conn := openSteeringTurn(t, harness)
+			writeTurn(t, conn, create)
+			if event := readTurnOutcome(conn); ojson.Get(event, "type").String() != "error" {
+				t.Fatalf("create outcome = %s, want an error", event)
+			}
+			writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":"gpt-5","input":"x"}`)
+			expectUnknownModelEvent(t, "steer after refused create", readTurnOutcome(conn), "gpt-5")
+			expectSteerNotForwarded(t, harness, label)
+		})
+	}
+}
+
+func TestResponsesSteeringFrameCheckedOnProfileAfterReloadRestrictsKey(t *testing.T) {
+	harness := newSteeringProfileHarness(t, "")
+	conn := openSteeringTurn(t, harness)
+
+	restricted := *harness.handler.CurrentConfig()
+	restricted.AccessProfiles = map[string]config.AccessProfile{"ws": {APIKeys: []string{"k-gpt"}, Models: []string{"rc-ws-*"}}}
+	harness.handler.UpdateClients(&restricted)
+
+	writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":"`+requestCheckWebsocketModel+`","input":"x"}`)
+	expectSteerForwarded(t, harness, "stream model after reload")
+	writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":"gpt-5","input":"x"}`)
+	expectUnknownModelEvent(t, "disallowed model after reload", readTurnOutcome(conn), "gpt-5")
+	expectSteerNotForwarded(t, harness, "disallowed model after reload")
+}
+
+func TestResponsesSteeringFrameOfAnotherProviderUsesDefaultProfile(t *testing.T) {
+	harness := newSteeringProfileHarness(t, "")
+	harness.provider.name = "plugin:acme:keys"
+	profiles := *harness.handler.CurrentConfig()
+	// The principal "k-gpt" is also a built-in key whose profile does not allow gpt-5.
+	profiles.AccessProfiles = map[string]config.AccessProfile{
+		"ws":      {APIKeys: []string{"k-gpt"}, Models: []string{"rc-ws-*"}},
+		"default": {Models: []string{"rc-ws-*", "gpt-5"}},
+	}
+	harness.handler.UpdateClients(&profiles)
+	conn := openSteeringTurn(t, harness)
+
+	writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":"gpt-5","input":"x"}`)
+	expectSteerForwarded(t, harness, "model the default profile allows")
+	writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":"gpt-4o","input":"x"}`)
+	expectUnknownModelEvent(t, "model outside the default profile", readTurnOutcome(conn), "gpt-4o")
+	expectSteerNotForwarded(t, harness, "model outside the default profile")
+}
+
+func TestResponsesSteeringFrameNonStringModelNamedByItsJSON(t *testing.T) {
+	harness := newSteeringProfileHarness(t, `["rc-ws-*"]`)
+	conn := openSteeringTurn(t, harness)
+
+	for label, model := range map[string]string{"null": `null`, "number": `5`, "array": `["rc-ws-model"]`} {
+		writeTurn(t, conn, `{"type":"response.steer","previous_response_id":"r1","model":`+model+`,"input":"x"}`)
+		expectUnknownModelEvent(t, label, readTurnOutcome(conn), model)
+	}
+	expectSteerNotForwarded(t, harness, "non-string model")
 }
 
 const mediaCheckProvider = "mediachecktest"
