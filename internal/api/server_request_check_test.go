@@ -56,14 +56,16 @@ func (e *serverCheckExecutor) HttpRequest(context.Context, *auth.Auth, *http.Req
 }
 
 // newRequestCheckServer returns a server whose built-in key check knows k-limited,
-// limited to "rc-allowed*", and k-all, with no profile. The hidden model is
+// limited to "rc-allowed*", k-exact, limited to "rc-allowed", and k-all, with no
+// profile. The hidden model is
 // registered under hiddenClient so a test can remove it.
 func newRequestCheckServer(t *testing.T) (*Server, *serverCheckExecutor, string) {
 	t.Helper()
 	cfg := &proxyconfig.Config{SDKConfig: sdkconfig.SDKConfig{
-		APIKeys: []string{"k-limited", "k-all"},
+		APIKeys: []string{"k-limited", "k-exact", "k-all"},
 		AccessProfiles: map[string]proxyconfig.AccessProfile{
 			"limited": {APIKeys: []string{"k-limited"}, Models: []string{"rc-allowed*"}},
+			"exact":   {APIKeys: []string{"k-exact"}, Models: []string{"rc-allowed"}},
 		},
 	}}
 	server := newTestServerWithConfig(t, cfg)
@@ -203,6 +205,17 @@ func TestServerCodexAlphaSearchRequestCheck(t *testing.T) {
 		if rr.Code != http.StatusBadRequest || rr.Body.String() != want {
 			t.Errorf("%s disallowed model: %d %s", path, rr.Code, rr.Body.String())
 		}
+		wantAllowed := strings.ReplaceAll(want, "rc-hidden", "rc-allowed")
+		for _, body := range []string{
+			`{"model":"rc-allowed","query":"x","tools":[{"type":"image_generation","model":"rc-hidden"}]}`,
+			`{"model":"rc-allowed","query":"x","models":["rc-allowed","rc-hidden"]}`,
+			`{"model":"rc-allowed","query":"x","fallbacks":[{"model":"rc-hidden"}]}`,
+			`{"model":"rc-allowed","query":"x","tools":[],"Tools":[{"model":"rc-hidden"}]}`,
+		} {
+			if rr := serveAs(server, "k-limited", http.MethodPost, path, body); rr.Code != http.StatusBadRequest || rr.Body.String() != wantAllowed {
+				t.Errorf("%s %s: %d %s", path, body, rr.Code, rr.Body.String())
+			}
+		}
 		for _, body := range []string{
 			`{"query":"x"}`,
 			`{"model":"","query":"x"}`,
@@ -215,6 +228,7 @@ func TestServerCodexAlphaSearchRequestCheck(t *testing.T) {
 		}
 		for key, body := range map[string]string{
 			"k-limited": `{"model":"rc-allowed(high)","query":"x"}`,
+			"k-exact":   `{"model":"rc-allowed(high)","query":"x"}`,
 			"k-all":     `{"Model":"rc-hidden","query":"x"}`,
 		} {
 			rr := serveAs(server, key, http.MethodPost, path, body)

@@ -21,6 +21,8 @@ import (
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 )
 
 const requestCheckProvider = "requestchecktest"
@@ -357,16 +359,89 @@ func TestRequestCheckRecordsRoutedName(t *testing.T) {
 	}
 }
 
+// steeringTurnContext returns the gin context of a Responses WebSocket that the
+// built-in key check authenticated with key.
+func steeringTurnContext(key string) *gin.Context {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+	c.Request.Header.Set("Authorization", "Bearer "+key)
+	c.Set("userApiKey", key)
+	return c
+}
+
 func TestSteeringTurnCheck(t *testing.T) {
+	c := steeringTurnContext("k")
 	limited := accessprofile.FromAuthentication(sdkaccess.DefaultAccessProviderName, "k", map[string]string{accessprofile.MetadataKey: `["rc-allowed*"]`}, nil)
-	if errMsg := RefuseSteeringTurn(limited, "rc-allowed", "auto", []byte(`{"type":"response.append"}`)); errMsg != nil {
-		t.Fatalf("allowed turn refused: %s", errorText(errMsg))
+	for label, payload := range map[string]string{
+		"no model":         `{"type":"response.append"}`,
+		"stream model":     `{"type":"response.steer","model":"auto"}`,
+		"own model":        `{"type":"response.steer","model":"rc-allowed-other"}`,
+		"own model suffix": `{"type":"response.steer","model":"rc-allowed(high)"}`,
+	} {
+		if errMsg := RefuseSteeringTurn(c, limited, "rc-allowed", "auto", []byte(payload)); errMsg != nil {
+			t.Fatalf("%s: allowed turn refused: %s", label, errorText(errMsg))
+		}
 	}
-	expectUnknownModel(t, "routed name removed", RefuseSteeringTurn(limited, "rc-hidden", "auto", []byte(`{}`)), "auto")
-	expectUnknownModel(t, "tool model", RefuseSteeringTurn(limited, "rc-allowed", "rc-allowed", []byte(`{"tools":[{"model":"rc-hidden"}]}`)), "rc-allowed")
-	expectUnknownModel(t, "duplicate model", RefuseSteeringTurn(limited, "rc-allowed", "rc-allowed", []byte(`{"model":"rc-allowed","model":"rc-hidden"}`)), "rc-allowed")
+	expectUnknownModel(t, "routed name removed", RefuseSteeringTurn(c, limited, "rc-hidden", "auto", []byte(`{}`)), "auto")
+	expectUnknownModel(t, "tool model", RefuseSteeringTurn(c, limited, "rc-allowed", "rc-allowed", []byte(`{"tools":[{"model":"rc-hidden"}]}`)), "rc-allowed")
+	expectUnknownModel(t, "duplicate model", RefuseSteeringTurn(c, limited, "rc-allowed", "rc-allowed", []byte(`{"model":"rc-allowed","model":"rc-hidden"}`)), "rc-allowed")
+	expectUnknownModel(t, "own hidden model", RefuseSteeringTurn(c, limited, "rc-allowed", "auto", []byte(`{"type":"response.steer","model":"rc-hidden"}`)), "auto")
 	unrestricted := accessprofile.For(nil).ForKey("")
-	if errMsg := RefuseSteeringTurn(unrestricted, "", "x", []byte(`{"Model":"y"}`)); errMsg != nil {
-		t.Fatalf("unrestricted turn refused: %s", errorText(errMsg))
+	for _, payload := range []string{`{"Model":"y"}`, `{"model":"rc-hidden"}`} {
+		if errMsg := RefuseSteeringTurn(c, unrestricted, "", "x", []byte(payload)); errMsg != nil {
+			t.Fatalf("unrestricted turn %s refused: %s", payload, errorText(errMsg))
+		}
+	}
+}
+
+// captureRefusalLog records the entries the standard logger writes during a test.
+func captureRefusalLog(t *testing.T) *logtest.Hook {
+	t.Helper()
+	oldLevel := log.GetLevel()
+	log.SetLevel(log.InfoLevel)
+	hook := logtest.NewLocal(log.StandardLogger())
+	t.Cleanup(func() {
+		log.SetLevel(oldLevel)
+		log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	})
+	return hook
+}
+
+func TestRequestCheckRefusalLogNamesRouteAndCause(t *testing.T) {
+	const key = "sk-refusal-log-secret"
+	cfg := requestCheckConfig()
+	cfg.APIKeys = append(cfg.APIKeys, key)
+	cfg.AccessProfiles["default"] = config.AccessProfile{APIKeys: []string{key}, Models: []string{"rc-allowed*"}}
+	handler, _ := newRequestCheckHandler(t, cfg, &registry.ModelInfo{ID: "rc-hidden"})
+	hook := captureRefusalLog(t)
+
+	limited := accessprofile.FromAuthentication(sdkaccess.DefaultAccessProviderName, key, nil, cfg)
+	_ = RefuseSteeringTurn(steeringTurnContext(key), limited, "rc-allowed", "rc-allowed", []byte(`{"type":"response.steer","tools":[{"model":"rc-hidden"}]}`))
+	_ = RefuseSteeringTurn(steeringTurnContext(key), limited, "rc-allowed", "rc-allowed", []byte(`{"type":"response.steer","model":"rc-hidden-own"}`))
+	_, _ = handler.ExecuteModel(context.Background(), ModelExecutionRequest{EntryProtocol: "openai", Model: "rc-hidden", Body: []byte(`{}`)})
+
+	want := []struct{ route, requested, cause string }{
+		{"GET /v1/responses", "rc-allowed", `"rc-hidden"`},
+		{"GET /v1/responses", "rc-hidden-own", `"rc-hidden-own"`},
+		{"plugin host", "rc-hidden", `"rc-hidden"`},
+	}
+	var refusals []*log.Entry
+	for _, entry := range hook.AllEntries() {
+		if entry.Message == "access profile: request refused" {
+			refusals = append(refusals, entry)
+		}
+		if line, errLine := entry.String(); errLine != nil || strings.Contains(line, key) {
+			t.Errorf("log entry leaks the client API key: %s", line)
+		}
+	}
+	if len(refusals) != len(want) {
+		t.Fatalf("refusal entries = %d, want %d", len(refusals), len(want))
+	}
+	for i, entry := range refusals {
+		if entry.Data["route"] != want[i].route || entry.Data["requested"] != want[i].requested ||
+			!strings.Contains(entry.Data["refused"].(string), want[i].cause) {
+			t.Errorf("refusal %d fields = %v, want route %q, requested %q, refused naming %s", i, entry.Data, want[i].route, want[i].requested, want[i].cause)
+		}
 	}
 }

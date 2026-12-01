@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -18,7 +17,8 @@ type noModelCallContextKey struct{}
 
 type routedModelRecorderContextKey struct{}
 
-// routedModelRecorder holds the last routed name the request check compared.
+// routedModelRecorder holds the routed name the request check compared for the turn
+// that runs on its context. Each turn that opens a stream gets its own recorder.
 type routedModelRecorder struct {
 	mu   sync.Mutex
 	name string
@@ -68,7 +68,7 @@ func (h *BaseAPIHandler) checkRequestAccess(ctx context.Context, requestedModel,
 		return nil
 	}
 	routed := normalizedModel
-	if decision.ExecutorPluginID != "" || decision.Provider != "" || strings.TrimSpace(execOptions.ForcedProvider) != "" {
+	if decision.ExecutorPluginID != "" || decision.Provider != "" {
 		routed = strings.TrimSpace(requestedModel)
 	}
 	checkName := AccessCheckName(routed)
@@ -81,41 +81,44 @@ func (h *BaseAPIHandler) checkRequestAccess(ctx context.Context, requestedModel,
 	if !refused {
 		return nil
 	}
-	accessprofile.LogRefusal(requestCheckRoute(ctx, execOptions.Path), requestedModel, reason)
+	accessprofile.LogRefusal(requestCheckRoute(ctx, execOptions), requestedModel, reason)
 	return UnknownModelError(requestedModel)
 }
 
 // RefuseSteeringTurn applies the request check to a Responses WebSocket turn that does
-// not pass through the execute functions. routedName is the name recorded for the turn
-// that opened the stream, and payload is the turn's own payload. A refusal is answered
-// with the error routing returns for an unknown model named requestedModel.
-func RefuseSteeringTurn(profile accessprofile.Profile, routedName, requestedModel string, payload []byte) *interfaces.ErrorMessage {
+// not pass through the execute functions. c is the connection's request, routedName is
+// the name recorded for the turn that opened the stream, requestedModel is the name
+// that turn requested, and payload is the turn's own payload. A top-level "model" in
+// payload other than requestedModel is checked on its own. A refusal is answered with
+// the error routing returns for an unknown model named requestedModel.
+func RefuseSteeringTurn(c *gin.Context, profile accessprofile.Profile, routedName, requestedModel string, payload []byte) *interfaces.ErrorMessage {
 	reason, refused := profile.Refuses(routedName, payload)
+	logged := requestedModel
+	if own, ok := accessprofile.RequestModel(payload); ok && !strings.EqualFold(own, strings.TrimSpace(requestedModel)) {
+		logged = own
+		if !refused {
+			reason, refused = profile.Refuses(AccessCheckName(own), nil)
+		}
+	}
 	if !refused {
 		return nil
 	}
-	accessprofile.LogRefusal("responses websocket turn", requestedModel, reason)
+	accessprofile.LogRefusal(accessprofile.RequestRoute(c), logged, reason)
 	return UnknownModelError(requestedModel)
 }
 
-// RefusesModel reports whether the request check refuses routedModel for the caller of
-// c. A route that validates the model itself first uses it to answer a refused name
-// as it answers a model the server does not serve.
-func (h *BaseAPIHandler) RefusesModel(c *gin.Context, routedModel string) bool {
+// RefusesModel reports whether the request check refuses routedModel, and the other
+// names and duplicate members of body when body is a JSON object, for the caller of c.
+// A route that validates the model itself first, or that calls upstream without the
+// execute functions, uses it to answer a refused request as it answers a model the
+// server does not serve.
+func (h *BaseAPIHandler) RefusesModel(c *gin.Context, routedModel string, body []byte) bool {
 	profile := accessprofile.FromGin(c, h.CurrentConfig())
-	if profile.Unrestricted() {
-		return false
+	reason, refused := profile.Refuses(AccessCheckName(routedModel), body)
+	if refused {
+		accessprofile.LogRefusal(accessprofile.RequestRoute(c), routedModel, reason)
 	}
-	checkName := AccessCheckName(routedModel)
-	if profile.Allows(checkName) {
-		return false
-	}
-	route := ""
-	if c != nil && c.Request != nil && c.Request.URL != nil {
-		route = c.Request.Method + " " + c.Request.URL.Path
-	}
-	accessprofile.LogRefusal(route, routedModel, "model "+strconv.Quote(checkName))
-	return true
+	return refused
 }
 
 // RestrictedCaller reports whether the caller of c has a restricted profile.
@@ -143,10 +146,17 @@ func AccessCheckName(routed string) string {
 	return base
 }
 
-// requestCheckRoute names the route of a refused request for the refusal log.
-func requestCheckRoute(ctx context.Context, path string) string {
-	if c, ok := ctx.Value("gin").(*gin.Context); ok && c != nil && c.Request != nil && c.Request.URL != nil {
-		return c.Request.Method + " " + c.Request.URL.Path
+// requestCheckRoute names the route of a refused request for the refusal log: "plugin
+// host" for a request from a plugin through the host model functions, else the HTTP
+// route the request arrived on, else the path the request was executed for.
+func requestCheckRoute(ctx context.Context, execOptions modelExecutionOptions) string {
+	if execOptions.InternalSource {
+		return strings.TrimSpace("plugin host " + execOptions.Path)
 	}
-	return path
+	if c, ok := ctx.Value("gin").(*gin.Context); ok {
+		if route := accessprofile.RequestRoute(c); route != "" {
+			return route
+		}
+	}
+	return execOptions.Path
 }

@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
@@ -26,25 +25,21 @@ func (s *Server) restrictedRouteGuard() gin.HandlerFunc {
 
 // refuseCodexAlphaSearch applies the request check to a Codex alpha search, which
 // calls upstream directly, and reports whether it answered the request. A restricted
-// caller that names no single model gets the route response, and a named model the
-// profile does not allow gets the error shared routing returns for an unknown model.
+// caller that names no single model gets the route response, and a request the check
+// refuses gets the error shared routing returns for an unknown model.
 func (s *Server) refuseCodexAlphaSearch(c *gin.Context, body []byte) bool {
-	profile := accessprofile.FromGin(c, s.requestCheckConfig())
-	if profile.Unrestricted() {
+	if !s.handlers.RestrictedCaller(c) {
 		return false
 	}
-	route := c.Request.Method + " " + c.Request.URL.Path
 	model, ok := accessprofile.RequestModel(body)
 	if !ok {
-		accessprofile.LogRefusal(route, "", "no single model")
+		accessprofile.LogRefusal(accessprofile.RequestRoute(c), "", "no single model")
 		accessprofile.WriteRouteRefusal(c)
 		return true
 	}
-	checkName := handlers.AccessCheckName(model)
-	if profile.Allows(checkName) {
+	if !s.handlers.RefusesModel(c, model, body) {
 		return false
 	}
-	accessprofile.LogRefusal(route, model, "model "+strconv.Quote(checkName))
 	c.Data(http.StatusBadRequest, "application/json; charset=utf-8", []byte(handlers.UnknownModelError(model).Error.Error()))
 	return true
 }

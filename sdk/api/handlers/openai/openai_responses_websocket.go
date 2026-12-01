@@ -387,9 +387,6 @@ func truncateWebsocketCloseReason(reason string, maxBytes int) string {
 }
 
 func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Context, baseReq *http.Request, payload []byte, requestModelName string, updateRequestContext bool) (string, accessprofile.Profile, *interfaces.ErrorMessage) {
-	if h == nil {
-		return "", accessprofile.FromGin(c, nil), nil
-	}
 	if h.AccessManager == nil {
 		return "", accessprofile.FromGin(c, h.CurrentConfig()), nil
 	}
@@ -532,9 +529,19 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	localInterrupt := newResponsesLocalInterrupt()
 	// Advanced on every upstream loss: input read under an older epoch predates the loss.
 	var inputEpoch atomic.Uint64
+	// steerCheck holds the turn check of the latest stream that steering frames continue.
+	// The reader applies it to a response.steer frame that names its own model, because
+	// the executor checks a copy of the frame that carries the stream's model instead.
+	var steerCheck atomic.Pointer[func([]byte) *interfaces.ErrorMessage]
+	checkSteer := func(payload []byte) *interfaces.ErrorMessage {
+		if check := steerCheck.Load(); check != nil {
+			return (*check)(payload)
+		}
+		return nil
+	}
 	input, inputDone := readResponsesWebsocketInput(socketCtx, cancelSocket, conn, func(payload []byte) error {
 		return h.forwardResponsesWebsocketInterrupt(socketCtx, passthroughSessionID, payload)
-	}, localInterrupt, writer, wsTimelineLog, &inputEpoch)
+	}, checkSteer, localInterrupt, writer, wsTimelineLog, &inputEpoch)
 	var duplexInput <-chan cliproxyexecutor.WebsocketInput
 	if codexResponseSteering {
 		duplexInput = input
@@ -1049,7 +1056,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				boundPrincipal := usage.APIKeyFromContext(cliCtx)
 				var routedModel func() string
 				cliCtx, routedModel = handlers.WithRoutedModelRecorder(cliCtx)
-				cliCtx = cliproxyexecutor.WithWebsocketTurnAuthorizer(cliCtx, func(turnPayload []byte) ([]byte, error) {
+				checkTurn := func(turnPayload []byte) *interfaces.ErrorMessage {
 					principal, turnProfile, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, turnPayload, modelName, false)
 					if errAuth == nil && principal != "" && principal != boundPrincipal {
 						errAuth = &interfaces.ErrorMessage{
@@ -1058,12 +1065,16 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 						}
 					}
 					if errAuth == nil {
-						errAuth = handlers.RefuseSteeringTurn(turnProfile, routedModel(), modelName, turnPayload)
+						errAuth = handlers.RefuseSteeringTurn(c, turnProfile, routedModel(), modelName, turnPayload)
 					}
-					if errAuth == nil {
-						return nil, nil
+					return errAuth
+				}
+				steerCheck.Store(&checkTurn)
+				cliCtx = cliproxyexecutor.WithWebsocketTurnAuthorizer(cliCtx, func(turnPayload []byte) ([]byte, error) {
+					if errAuth := checkTurn(turnPayload); errAuth != nil {
+						return buildResponsesWebsocketErrorPayload(errAuth)
 					}
-					return buildResponsesWebsocketErrorPayload(errAuth)
+					return nil, nil
 				})
 			}
 			if nativeWebsocketPassthrough && requestRequiresCurrentUpstreamWebsocket {

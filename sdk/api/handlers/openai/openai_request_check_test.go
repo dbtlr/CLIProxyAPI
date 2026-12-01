@@ -34,13 +34,15 @@ type steeringProfileHarness struct {
 	provider        *switchingProfileProvider
 	upstreamCreates atomic.Int32
 	upstreamSteers  atomic.Int32
-	url             string
+	// steered receives each response.steer frame the upstream reads.
+	steered chan string
+	url     string
 }
 
 func newSteeringProfileHarness(t *testing.T, patterns string) *steeringProfileHarness {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	harness := &steeringProfileHarness{provider: &switchingProfileProvider{patterns: patterns}}
+	harness := &steeringProfileHarness{provider: &switchingProfileProvider{patterns: patterns}, steered: make(chan string, 8)}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, errUpgrade := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if errUpgrade != nil {
@@ -55,6 +57,7 @@ func newSteeringProfileHarness(t *testing.T, patterns string) *steeringProfileHa
 			}
 			if ojson.GetBytesNoCopy(raw, "type").String() == "response.steer" {
 				harness.upstreamSteers.Add(1)
+				harness.steered <- string(raw)
 				continue
 			}
 			harness.upstreamCreates.Add(1)
@@ -188,6 +191,7 @@ func TestResponsesSteeringTurnRefusedForItsOwnPayload(t *testing.T) {
 		"tool model":      `{"type":"response.steer","previous_response_id":"r1","tools":[{"type":"image_generation","model":"gpt-image-2"}],"input":"x"}`,
 		"duplicate model": `{"type":"response.steer","previous_response_id":"r1","model":"rc-ws-model","model":"gpt-5","input":"x"}`,
 		"case variant":    `{"type":"response.steer","previous_response_id":"r1","Model":"gpt-5","input":"x"}`,
+		"own model":       `{"type":"response.steer","previous_response_id":"r1","model":"gpt-5","input":"x"}`,
 	} {
 		writeTurn(t, conn, steer)
 		expectUnknownModelEvent(t, label, readTurnOutcome(conn), requestCheckWebsocketModel)

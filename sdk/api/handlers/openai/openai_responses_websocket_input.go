@@ -150,7 +150,7 @@ func (s *responsesLocalInterrupt) takeClaimed() []byte {
 // readResponsesWebsocketInput is the only downstream reader. Interrupts are
 // handled immediately so they are not queued behind an active response.
 // The bounded queue backpressures clients instead of retaining unlimited input.
-func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, interrupt func([]byte) error, local *responsesLocalInterrupt, writer *responsesWebsocketWriter, timeline websocketTimelineAppender, epoch *atomic.Uint64) (<-chan cliproxyexecutor.WebsocketInput, <-chan struct{}) {
+func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, interrupt func([]byte) error, checkSteer func([]byte) *interfaces.ErrorMessage, local *responsesLocalInterrupt, writer *responsesWebsocketWriter, timeline websocketTimelineAppender, epoch *atomic.Uint64) (<-chan cliproxyexecutor.WebsocketInput, <-chan struct{}) {
 	input := make(chan cliproxyexecutor.WebsocketInput, 16)
 	done := make(chan struct{})
 	go func() {
@@ -187,6 +187,18 @@ func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCause
 						Error:      errInterrupt,
 					})
 					if errWrite != nil {
+						cancel(errWrite)
+						return
+					}
+					continue
+				}
+			}
+			// A steering frame that names its own model is checked as sent, and a refused
+			// frame is answered here and never forwarded.
+			if checkSteer != nil && json.Valid(payload) && ojson.GetBytesNoCopy(payload, "type").String() == "response.steer" &&
+				ojson.GetBytesNoCopy(payload, "model").Exists() {
+				if errMsg := checkSteer(payload); errMsg != nil {
+					if _, errWrite := writeResponsesWebsocketError(writer, nil, errMsg); errWrite != nil {
 						cancel(errWrite)
 						return
 					}

@@ -23,7 +23,7 @@ func (h *OpenAIAPIHandler) refusesServedImagesModel(c *gin.Context, model string
 	if isXAIImagesBaseModel(baseModel) && (strings.TrimSpace(prefix) == "" || isXAIVendorAlias(prefix)) {
 		return false
 	}
-	return h.RefusesModel(c, h.imagesRoutedModel(model))
+	return h.RefusesModel(c, h.imagesRoutedModel(model), nil)
 }
 
 // refuseAmbiguousImagesModelField answers a restricted caller whose multipart image
