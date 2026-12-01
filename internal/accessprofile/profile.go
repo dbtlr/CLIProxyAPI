@@ -200,11 +200,7 @@ func attachedProfile(ctx context.Context) (Profile, bool) {
 	if !ok {
 		return Profile{}, false
 	}
-	var patterns []string
-	if errDecode := json.Unmarshal([]byte(value), &patterns); errDecode != nil {
-		return Profile{}, true
-	}
-	return profileFromPatterns(patterns), true
+	return decodeProfile(value), true
 }
 
 // fold case folds s. Upper casing first maps characters such as the long s to the
