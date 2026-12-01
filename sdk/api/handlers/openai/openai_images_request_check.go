@@ -27,8 +27,8 @@ func (h *OpenAIAPIHandler) refusesServedImagesModel(c *gin.Context, model string
 }
 
 // refuseAmbiguousImagesModelField answers a restricted caller whose multipart image
-// form holds "model" more than once, as a value or a file part, or under a name that
-// differs only by case, with the routing error for the model the route would use, and
+// form holds "model" more than once, under a name that differs only by case, or as a
+// file part, with the routing error for the model the route would use, and
 // reports whether it did.
 func (h *OpenAIAPIHandler) refuseAmbiguousImagesModelField(c *gin.Context, form *multipart.Form, model string) bool {
 	if !accessprofile.AmbiguousFormValue(form, "model") || !h.RestrictedCaller(c) {

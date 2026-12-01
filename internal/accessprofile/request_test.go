@@ -107,6 +107,8 @@ func TestAmbiguousFormValue(t *testing.T) {
 		{&multipart.Form{Value: map[string][]string{"model": {"gpt-image-2"}}, File: map[string][]*multipart.FileHeader{"image": file}}, false},
 		{&multipart.Form{Value: map[string][]string{"model": {"gpt-image-2"}}, File: map[string][]*multipart.FileHeader{"model": file}}, true},
 		{&multipart.Form{Value: map[string][]string{"model": {"gpt-image-2"}}, File: map[string][]*multipart.FileHeader{"Model": file}}, true},
+		{&multipart.Form{File: map[string][]*multipart.FileHeader{"model": file}}, true},
+		{&multipart.Form{File: map[string][]*multipart.FileHeader{"MODEL": file}}, true},
 	}
 	for i, tc := range cases {
 		if got := accessprofile.AmbiguousFormValue(tc.form, "model"); got != tc.want {

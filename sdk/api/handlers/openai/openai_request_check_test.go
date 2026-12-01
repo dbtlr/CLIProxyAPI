@@ -508,6 +508,7 @@ func TestImagesEditRequestCheckRefusesAmbiguousModelField(t *testing.T) {
 		"case variant": {{"model", "gpt-image-2"}, {"Model", "rc-hidden"}, {"prompt", "a cat"}},
 		"file part":    {{"model", "gpt-image-2"}, {"file:model", "rc-hidden"}, {"prompt", "a cat"}},
 		"file variant": {{"model", "gpt-image-2"}, {"file:Model", "rc-hidden"}, {"prompt", "a cat"}},
+		"only a file":  {{"file:model", "rc-hidden"}, {"prompt", "a cat"}},
 	} {
 		body, contentType := multipartImageEdit(t, fields)
 		before := harness.exec.calls.Load()

@@ -117,8 +117,10 @@ func RequestModel(body []byte) (model string, ok bool) {
 	return model, model != ""
 }
 
-// AmbiguousFormValue reports whether a multipart form holds field more than once, as
-// a value or a file part, or under a name that differs only by case.
+// AmbiguousFormValue reports whether a multipart form holds field more than once,
+// under a name that differs only by case, or as a file part. A file part counts even
+// when it is the only one, because a server that writes field as a value would
+// forward it beside the file part.
 func AmbiguousFormValue(form *multipart.Form, field string) bool {
 	if form == nil {
 		return false
@@ -133,14 +135,10 @@ func AmbiguousFormValue(form *multipart.Form, field string) bool {
 		}
 		count += len(values)
 	}
-	for name, files := range form.File {
-		if fold(name) != fold(field) {
-			continue
-		}
-		if name != field {
+	for name := range form.File {
+		if fold(name) == fold(field) {
 			return true
 		}
-		count += len(files)
 	}
 	return count > 1
 }
