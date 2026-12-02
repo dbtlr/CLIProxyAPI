@@ -156,8 +156,8 @@ func PrepareCodexMultiAgentV2Tools(ctx context.Context, headers http.Header, pay
 }
 
 // PrepareCodexMultiAgentV2ToolsDoc prepares collaboration tool definitions in doc at the
-// Responses API boundary without changing the collaboration namespace. The model
-// list it injects holds only the models profile allows.
+// Responses API boundary without changing the collaboration namespace.
+// The model list it injects holds only the models profile allows.
 func PrepareCodexMultiAgentV2ToolsDoc(doc *ojson.Doc, ctx context.Context, headers http.Header, enabled, homeEnabled bool, profile accessprofile.Profile) (bool, bool) {
 	return prepareCodexMultiAgentV2ToolsDoc(doc, ctx, headers, enabled, homeEnabled, profile)
 }
@@ -220,8 +220,7 @@ func optimizeCodexMultiAgentV2RequestDoc(doc *ojson.Doc, ctx context.Context, he
 			changed = true
 		}
 	} else {
-		profile := accessprofile.FromRequest(ctx, &cfg.SDKConfig)
-		if toolsChanged, _ := prepareCodexMultiAgentV2ToolsDoc(doc, ctx, headers, cfg.Client.Codex.OptimizeMultiAgentV2, cfg.Home.Enabled, profile); toolsChanged {
+		if toolsChanged, _ := prepareCodexMultiAgentV2ToolsDoc(doc, ctx, headers, cfg.Client.Codex.OptimizeMultiAgentV2, cfg.Home.Enabled, accessprofile.FromRequest(ctx, &cfg.SDKConfig)); toolsChanged {
 			changed = true
 		}
 	}
