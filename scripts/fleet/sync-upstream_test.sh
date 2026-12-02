@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+# Tests for sync-upstream.sh. Builds fixture repositories in a temporary directory,
+# stubs gh and mimir, and checks exit codes, output, stub logs, and pushed refs.
+#
+# Usage: bash scripts/fleet/sync-upstream_test.sh
+
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+SYNC="$SCRIPT_DIR/sync-upstream.sh"
+
+ROOT=$(mktemp -d)
+trap 'rm -r "$ROOT"' EXIT
+
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com
+export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+
+FAILS=0
+CASES=0
+
+pass() { echo "PASS: $1"; }
+fail() { echo "FAIL: $1"; FAILS=$((FAILS + 1)); }
+
+# expect <case> <description> <command...>: run the command as a condition.
+expect() {
+  local name=$1 desc=$2
+  shift 2
+  if "$@"; then :; else fail "$name: $desc"; CASE_OK=0; fi
+}
+
+begin() { CASES=$((CASES + 1)); CASE_OK=1; CASE_NAME=$1; }
+finish() { if [ "$CASE_OK" = 1 ]; then pass "$CASE_NAME"; fi; }
+
+contains() { grep -q -F -- "$2" "$1"; }
+lacks() { ! grep -q -F -- "$2" "$1"; }
+is_equal() { [ "$1" = "$2" ]; }
+not_equal() { [ "$1" != "$2" ]; }
+
+# Stub gh and mimir. They log their arguments and answer queries from env.
+make_stubs() {
+  local dir=$1
+  mkdir -p "$dir"
+  cat >"$dir/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$STUB_LOG/gh.log"
+if [ "$1 $2" = "pr list" ]; then
+  [ -n "${STUB_GH_PENDING:-}" ] && echo "$STUB_GH_PENDING"
+  exit 0
+fi
+if [ "$1 $2" = "pr create" ]; then
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "--body-file" ]; then cp "$2" "$STUB_LOG/body.md"; fi
+    shift
+  done
+fi
+exit 0
+EOF
+  cat >"$dir/mimir" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$STUB_LOG/mimir.log"
+if [ "$1" = "search" ]; then
+  [ -n "${STUB_MIMIR_SEARCH:-}" ] && echo "$STUB_MIMIR_SEARCH"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$dir/gh" "$dir/mimir"
+}
+
+# commit_file <repo> <path> <content> <message>
+commit_file() {
+  mkdir -p "$(dirname "$1/$2")"
+  printf '%s\n' "$3" >"$1/$2"
+  git -C "$1" add -A
+  git -C "$1" commit -q -m "$4"
+}
+
+# make_fixture <name> <variant>: creates $ROOT/<name>/{upstream.git,origin.git,work,stubs,log}.
+# Variants: uptodate, clean, conflict.
+make_fixture() {
+  local name=$1 variant=$2 d="$ROOT/$1" seed
+  mkdir -p "$d/log"
+  git init -q --bare -b main "$d/upstream.git"
+  git init -q --bare -b main "$d/origin.git"
+  seed="$d/seed"
+  git init -q -b main "$seed"
+  commit_file "$seed" internal/api/server_routes.go 'r.GET("/v1/models", h)' "initial routes"
+  commit_file "$seed" shared.txt 'line one' "shared file"
+  git -C "$seed" push -q "$d/upstream.git" main:main main:dev
+  git -C "$seed" push -q "$d/origin.git" main:main main:dev
+  # fleet carries one fork-only commit.
+  git -C "$seed" checkout -q -b fleet
+  if [ "$variant" = conflict ]; then
+    commit_file "$seed" shared.txt 'fleet line' "fleet edit"
+  else
+    commit_file "$seed" fork-only.txt 'fork' "fork-only file"
+  fi
+  git -C "$seed" push -q "$d/origin.git" fleet:fleet
+  # upstream moves on.
+  git -C "$seed" checkout -q main
+  case "$variant" in
+    clean)
+      commit_file "$seed" internal/api/server_routes.go \
+        'r.GET("/v1/models", h)
+r.POST("/v1/newroute", h)' "upstream adds a route"
+      commit_file "$seed" sdk/api/handlers/newhandler.go 'package handlers' "upstream adds a handler"
+      ;;
+    conflict)
+      commit_file "$seed" shared.txt 'upstream line' "upstream edit"
+      ;;
+    uptodate)
+      # Fleet already contains upstream main: merge it into fleet.
+      git -C "$seed" checkout -q fleet
+      ;;
+  esac
+  if [ "$variant" != uptodate ]; then
+    git -C "$seed" push -q "$d/upstream.git" main:main
+  fi
+  git clone -q "$d/origin.git" "$d/work"
+  git -C "$d/work" remote add upstream "$d/upstream.git"
+  make_stubs "$d/stubs"
+}
+
+# run_sync <name> [args...]: runs the script in the fixture clone. Sets RC, and writes
+# $d/out and $d/err. Extra env comes from the caller's exported variables.
+run_sync() {
+  local name=$1 d="$ROOT/$1"
+  shift
+  : >"$d/log/gh.log"
+  : >"$d/log/mimir.log"
+  RC=0
+  (
+    cd "$d/work"
+    STUB_LOG="$d/log" GH_BIN="$d/stubs/gh" MIMIR_BIN="$d/stubs/mimir" \
+      ORIGIN_REPO=example/fork CPA_PARENT=CPA-10 \
+      bash "$SYNC" "$@" >"$d/out" 2>"$d/err"
+  ) || RC=$?
+}
+
+ref_of() { git -C "$ROOT/$1/$2" rev-parse --verify --quiet "$3" 2>/dev/null || echo none; }
+
+# 1. Up to date.
+begin "up to date"
+make_fixture c1 uptodate
+# In the uptodate variant upstream main equals the initial commit, already in fleet.
+SYNC_CHECK_CMD=true run_sync c1
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "prints up to date" contains "$ROOT/c1/out" "up to date"
+expect "$CASE_NAME" "no gh write" lacks "$ROOT/c1/log/gh.log" "pr create"
+expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c1/log/mimir.log" "create"
+finish
+
+# 2. Already pending: open PR.
+begin "already pending (open PR)"
+make_fixture c2 clean
+STUB_GH_PENDING=7 SYNC_CHECK_CMD=true run_sync c2
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "prints already pending" contains "$ROOT/c2/out" "already pending"
+expect "$CASE_NAME" "no gh create" lacks "$ROOT/c2/log/gh.log" "pr create"
+expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c2/log/mimir.log" "create"
+finish
+
+# 3. Already pending: open task.
+begin "already pending (open task)"
+make_fixture c3 clean
+STUB_MIMIR_SEARCH=CPA-99 SYNC_CHECK_CMD=true run_sync c3
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "prints already pending" contains "$ROOT/c3/out" "already pending"
+expect "$CASE_NAME" "no gh create" lacks "$ROOT/c3/log/gh.log" "pr create"
+expect "$CASE_NAME" "searched by sha" contains "$ROOT/c3/log/mimir.log" "search"
+finish
+
+# 4. Conflict.
+begin "conflict"
+make_fixture c4 conflict
+SYNC_CHECK_CMD=true run_sync c4
+expect "$CASE_NAME" "exit 2" is_equal "$RC" 2
+expect "$CASE_NAME" "prints conflict" contains "$ROOT/c4/out" "conflict"
+expect "$CASE_NAME" "one mimir create task" is_equal \
+  "$(grep -c '^create task ' "$ROOT/c4/log/mimir.log")" 1
+expect "$CASE_NAME" "task names the file" contains "$ROOT/c4/log/mimir.log" "shared.txt"
+expect "$CASE_NAME" "task has the parent" contains "$ROOT/c4/log/mimir.log" "--parent CPA-10"
+expect "$CASE_NAME" "no branch pushed" is_equal \
+  "$(git -C "$ROOT/c4/origin.git" for-each-ref 'refs/heads/sync/*' | wc -l | tr -d ' ')" 0
+expect "$CASE_NAME" "no gh create" lacks "$ROOT/c4/log/gh.log" "pr create"
+finish
+
+# 5. Clean merge.
+begin "clean merge"
+make_fixture c5 clean
+SYNC_CHECK_CMD=true run_sync c5
+usha=$(git -C "$ROOT/c5/upstream.git" rev-parse --short=8 main)
+branch="sync/upstream-$usha"
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "prints opened" contains "$ROOT/c5/out" "opened"
+expect "$CASE_NAME" "branch in origin" not_equal "$(ref_of c5 origin.git "refs/heads/$branch")" none
+parents=$(git -C "$ROOT/c5/origin.git" rev-list --parents -n 1 "refs/heads/$branch" | wc -w | tr -d ' ')
+expect "$CASE_NAME" "merge commit with two parents" is_equal "$parents" 3
+expect "$CASE_NAME" "one draft PR against fleet" is_equal \
+  "$(grep -c -- 'pr create .*--draft' "$ROOT/c5/log/gh.log")" 1
+expect "$CASE_NAME" "base is fleet" contains "$ROOT/c5/log/gh.log" "--base fleet"
+expect "$CASE_NAME" "head is the branch" contains "$ROOT/c5/log/gh.log" "--head $branch"
+expect "$CASE_NAME" "body lists the new route" contains "$ROOT/c5/log/body.md" '/v1/newroute'
+expect "$CASE_NAME" "body lists the new handler" contains "$ROOT/c5/log/body.md" 'sdk/api/handlers/newhandler.go'
+expect "$CASE_NAME" "body says pass" contains "$ROOT/c5/log/body.md" 'Result: pass'
+expect "$CASE_NAME" "body names the merge-commit rule" contains "$ROOT/c5/log/body.md" 'merge commit'
+expect "$CASE_NAME" "body has the checklist" contains "$ROOT/c5/log/body.md" 'Audit checklist'
+expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c5/log/mimir.log" "create"
+expect "$CASE_NAME" "worktree removed" is_equal \
+  "$(git -C "$ROOT/c5/work" worktree list | wc -l | tr -d ' ')" 1
+finish
+
+# 6. Clean merge with failing checks.
+begin "clean merge, failing checks"
+make_fixture c6 clean
+SYNC_CHECK_CMD=false run_sync c6
+expect "$CASE_NAME" "exit 3" is_equal "$RC" 3
+expect "$CASE_NAME" "prints opened" contains "$ROOT/c6/out" "opened"
+expect "$CASE_NAME" "PR still created" contains "$ROOT/c6/log/gh.log" "pr create"
+expect "$CASE_NAME" "body says fail" contains "$ROOT/c6/log/body.md" 'Result: fail'
+finish
+
+# 7. Mirrors fast-forward.
+begin "mirrors fast-forward"
+make_fixture c7 clean
+SYNC_CHECK_CMD=true run_sync c7
+expect "$CASE_NAME" "origin main equals upstream main" is_equal \
+  "$(ref_of c7 origin.git refs/heads/main)" "$(ref_of c7 upstream.git refs/heads/main)"
+expect "$CASE_NAME" "origin dev equals upstream dev" is_equal \
+  "$(ref_of c7 origin.git refs/heads/dev)" "$(ref_of c7 upstream.git refs/heads/dev)"
+finish
+
+# 8. Diverged mirror warns and continues.
+begin "diverged mirror warns and continues"
+make_fixture c8 clean
+git clone -q "$ROOT/c8/origin.git" "$ROOT/c8/other"
+commit_file "$ROOT/c8/other" stray.txt 'stray' "stray commit on origin main"
+git -C "$ROOT/c8/other" push -q origin main
+before=$(ref_of c8 origin.git refs/heads/main)
+SYNC_CHECK_CMD=true run_sync c8
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "warns" contains "$ROOT/c8/err" "warning"
+expect "$CASE_NAME" "origin main untouched" is_equal "$(ref_of c8 origin.git refs/heads/main)" "$before"
+expect "$CASE_NAME" "run continued to a PR" contains "$ROOT/c8/log/gh.log" "pr create"
+finish
+
+# 9. Dry run.
+begin "dry run"
+make_fixture c9 clean
+before_main=$(ref_of c9 origin.git refs/heads/main)
+SYNC_CHECK_CMD=true run_sync c9 --dry-run
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "says dry-run" contains "$ROOT/c9/out" "dry-run"
+expect "$CASE_NAME" "no branch pushed" is_equal \
+  "$(git -C "$ROOT/c9/origin.git" for-each-ref 'refs/heads/sync/*' | wc -l | tr -d ' ')" 0
+expect "$CASE_NAME" "mirror not pushed" is_equal "$(ref_of c9 origin.git refs/heads/main)" "$before_main"
+expect "$CASE_NAME" "no gh create" lacks "$ROOT/c9/log/gh.log" "pr create"
+expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c9/log/mimir.log" "create"
+finish
+
+# 10. Dry run on a conflict files no task.
+begin "dry run, conflict"
+make_fixture c10 conflict
+SYNC_CHECK_CMD=true run_sync c10 --dry-run
+expect "$CASE_NAME" "exit 2" is_equal "$RC" 2
+expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c10/log/mimir.log" "create"
+finish
+
+echo
+if [ "$FAILS" -gt 0 ]; then
+  echo "$FAILS check(s) failed across $CASES cases"
+  exit 1
+fi
+echo "all $CASES cases passed"
