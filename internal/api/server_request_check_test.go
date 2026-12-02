@@ -238,3 +238,41 @@ func TestServerCodexAlphaSearchRequestCheck(t *testing.T) {
 		}
 	}
 }
+
+// Copilot /v1/decisions reaches the shared execute functions with the Copilot provider
+// forced, so the request check applies to it even though it skips shared routing.
+func TestServerCopilotDecisionsRequestCheck(t *testing.T) {
+	server, _, _ := newRequestCheckServer(t)
+	const path = "/v1/decisions"
+	decisions := func(model, extra string) string {
+		return `{"model":"` + model + `","input":"hi","questions":[{"id":"q"}]` + extra + `}`
+	}
+	refusal := func(model string) string {
+		return `{"error":{"message":"unknown provider for model ` + model + `","type":"invalid_request_error","code":"model_not_found","param":"model"}}`
+	}
+
+	for _, tc := range []struct{ key, body, want string }{
+		{"k-limited", decisions("rc-hidden", ""), refusal("rc-hidden")},
+		{"k-exact", decisions("rc-allowed-2", ""), refusal("rc-allowed-2")},
+		{"k-limited", decisions("rc-allowed", `,"models":["rc-allowed","rc-hidden"]`), refusal("rc-allowed")},
+		{"k-limited", decisions("rc-allowed", `,"fallbacks":[{"model":"rc-hidden"}]`), refusal("rc-allowed")},
+	} {
+		rr := serveAs(server, tc.key, http.MethodPost, path, tc.body)
+		if rr.Code != http.StatusBadRequest || rr.Body.String() != tc.want {
+			t.Errorf("%s %s: %d %s", tc.key, tc.body, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Allowed names, and every name for an unrestricted caller, pass the check and
+	// reach Copilot account selection, which has no account here.
+	for _, tc := range []struct{ key, model string }{
+		{"k-limited", "rc-allowed"},
+		{"k-exact", "rc-allowed"},
+		{"k-all", "rc-hidden"},
+	} {
+		rr := serveAs(server, tc.key, http.MethodPost, path, decisions(tc.model, ""))
+		if rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), "Copilot account") {
+			t.Errorf("%s %s: want Copilot account selection's 404, got %d %s", tc.key, tc.model, rr.Code, rr.Body.String())
+		}
+	}
+}

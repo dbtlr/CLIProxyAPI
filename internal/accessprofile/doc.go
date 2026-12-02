@@ -216,8 +216,9 @@
 // reads the request: payload translation and payload configuration run afterwards,
 // unchanged.
 //
-// A refused request is answered exactly as the route answers a model it does not
-// serve, so a refusal does not reveal whether the model exists:
+// A refused request does not reveal whether the model exists. It is answered exactly
+// as the route answers a model it does not serve, except where a case below says
+// otherwise:
 //
 //   - A route that reaches routing with the name answers with the error shared
 //     routing returns for an unknown model, serialized as that route serializes it
@@ -235,6 +236,10 @@
 //     sends for an unknown model.
 //   - Codex alpha search, which does not use shared routing, answers a refused named
 //     model with status 400 and the OpenAI-format body above.
+//   - Copilot /v1/decisions answers a refused name with the routing error above,
+//     although it answers a model no Copilot account serves with its own 404. Every
+//     refused name gets the same answer, so the difference shows only that a name is
+//     outside the caller's profile, not whether the model exists.
 //
 // A refusal is logged with the requested name, what was refused, and the route: the
 // method and path of the HTTP request, or for a request from a plugin through the
@@ -294,7 +299,10 @@
 //   - Models an executor adds or substitutes after the check without the caller
 //     naming them: a fallback the Claude executor inserts when the caller sent none,
 //     and a provider's own model id for the checked model at the requested thinking
-//     level, such as an Antigravity thinking variant.
+//     level, such as an Antigravity thinking variant. The models a Copilot Fusion
+//     tier such as "copilot/fusion-max" plans or falls back to are chosen from the
+//     account's Copilot catalog the same way: a profile that allows a Fusion tier
+//     allows every model that tier can choose.
 //   - Models a request implies without naming them in a member listed above: the
 //     model behind a hosted tool such as image generation when the tool names none,
 //     and the model bound to upstream state such as previous_response_id or cached
