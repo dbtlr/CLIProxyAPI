@@ -15,7 +15,7 @@
 #   5. Trial-merges upstream/main into origin/fleet (merge commit) in a temporary
 #      worktree that is always removed on exit.
 #   6. On conflict: files a task, prints "conflict", exits 2.
-#   7. On a clean merge: runs the checks (with a stripped environment), pushes sync/upstream-<sha>, opens a draft
+#   7. On a clean merge: runs the checks (on an exported copy, stripped environment), pushes sync/upstream-<sha>, opens a draft
 #      PR against fleet, prints "opened". Exits 3 instead of 0 when the checks failed.
 #
 # Exit codes: 0 done or nothing to do, 1 error, 2 conflict, 3 PR opened, checks failed.
@@ -26,7 +26,7 @@
 #   ORIGIN_REPO     owner/name of the fork on GitHub (default: dbtlr/CLIProxyAPI)
 #   CPA_PARENT      parent task id for conflict tasks (default: CPA-10)
 #   MIMIR_SCOPE     mimir project key for the pending query (default: key part of CPA_PARENT)
-#   SYNC_CHECK_CMD  check command run in the merge worktree
+#   SYNC_CHECK_CMD  check command run on an exported copy of the merge result
 #                   (default: go build ./... && go vet ./... && go test ./...)
 #
 # --dry-run does everything locally (fetch, trial merge, checks) but pushes nothing
@@ -52,7 +52,8 @@ usage() {
 
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
-g() { git "$@"; }
+# Every git call ignores hooks, so nothing a check wrote into the clone can run with the job's credentials.
+g() { git -c core.hooksPath=/dev/null "$@"; }
 
 for arg in "$@"; do
   case "$arg" in
@@ -101,21 +102,41 @@ go_setting() {
   fi
 }
 
-# Run the check command in the merge worktree with a stripped environment. The command
-# runs upstream code before any audit, so it gets no tokens, keys, or agent sockets.
-# HOME is a temporary directory; Go and mise settings pass through so the build works.
+# Run the check command on an exported copy of the merge result (no .git), with a
+# stripped environment. The command runs upstream code before any audit. env -i keeps
+# tokens and agent sockets out of its environment, and the export keeps it away from
+# the clone's hooks. This is not a security boundary: the code runs as the job's user
+# and can read that user's files. HOME is a temporary directory; Go, proxy, and mise
+# settings pass through so the build works.
 run_checks() {
-  local name value
+  local name value src="$TMP_ROOT/src"
   local envargs=("PATH=$PATH" "HOME=$TMP_ROOT/home" "TMPDIR=$TMP_ROOT/tmp")
-  mkdir -p "$TMP_ROOT/home" "$TMP_ROOT/tmp"
+  mkdir -p "$TMP_ROOT/home" "$TMP_ROOT/tmp" "$src"
+  g -C "$WORKTREE" archive HEAD | tar -x -C "$src" || return 1
   for name in GOPATH GOMODCACHE GOCACHE; do
     value=$(go_setting "$name")
     if [ -n "$value" ]; then envargs+=("$name=$value"); fi
   done
-  for name in GOFLAGS GOTOOLCHAIN $(env | sed -n 's/^\(MISE_[A-Za-z0-9_]*\)=.*/\1/p'); do
+  for name in GOFLAGS GOTOOLCHAIN GOPROXY GONOSUMDB GOPRIVATE HTTPS_PROXY HTTP_PROXY NO_PROXY $(env | sed -n 's/^\(MISE_[A-Za-z0-9_]*\)=.*/\1/p'); do
     if [ -n "${!name:-}" ]; then envargs+=("$name=${!name}"); fi
   done
-  (cd "$WORKTREE" && env -i "${envargs[@]}" bash -c "$SYNC_CHECK_CMD")
+  (cd "$src" && env -i "${envargs[@]}" bash -c "$SYNC_CHECK_CMD")
+}
+
+# Warn about origin sync/upstream-* branches that are neither this run's branch nor the
+# head of an open sync PR. Reads $pending_prs and $BRANCH. Deletes nothing.
+warn_stale_branches() {
+  local ref name stale=""
+  for ref in $(g for-each-ref --format='%(refname)' 'refs/remotes/origin/sync/upstream-*'); do
+    name=${ref#refs/remotes/origin/}
+    if [ "$name" = "$BRANCH" ] || printf '%s\n' "$pending_prs" | grep -q -x -F -- "$name"; then
+      continue
+    fi
+    stale="$stale $name"
+  done
+  if [ -n "$stale" ]; then
+    warn "stale sync branch(es):$stale: delete them"
+  fi
 }
 
 # Build the PR body into the file named by $1.
@@ -206,6 +227,7 @@ pending_prs=$("$GH_BIN" pr list --repo "$ORIGIN_REPO" --base fleet --state open 
 pending_pr=$(printf '%s\n' "$pending_prs" | grep '^sync/upstream-' || true)
 pending_task=$("$MIMIR_BIN" list -s "$MIMIR_SCOPE" -q "fleet conflicts with upstream main" -f ids) ||
   die "mimir query for open conflict tasks failed; nothing was written"
+warn_stale_branches
 if [ -n "$pending_pr" ]; then
   echo "already pending: open PR from $(printf '%s' "$pending_pr" | head -n 1)"
   exit 0
@@ -227,7 +249,7 @@ WORKTREE="$TMP_ROOT/worktree"
 g worktree add --detach "$WORKTREE" origin/fleet >/dev/null 2>&1 || die "could not create the worktree"
 TITLE="merge: upstream main $SHA into fleet"
 
-if ! g -C "$WORKTREE" merge --no-ff --no-edit -m "$TITLE" upstream/main >/dev/null 2>&1; then
+if ! g -C "$WORKTREE" merge --no-ff --no-edit -m "$TITLE" upstream/main >/dev/null; then
   # 6. Conflict.
   conflicts=$(g -C "$WORKTREE" diff --name-only --diff-filter=U || true)
   g -C "$WORKTREE" merge --abort >/dev/null 2>&1 || true

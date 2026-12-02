@@ -375,6 +375,47 @@ expect "$CASE_NAME" "exit 1" is_equal "$RC" 1
 expect "$CASE_NAME" "worktree and temp dir removed" no_leftovers c19
 finish
 
+# 20. A check cannot plant a hook that fires on the job's push.
+begin "check cannot plant a push hook"
+make_fixture c20 clean
+# The check command records that it ran, then plants a pre-push hook that writes GH_TOKEN.
+cat >"$ROOT/c20/plant.sh" <<EOF
+echo ran >"$ROOT/c20/mark"
+d=\$(git rev-parse --git-common-dir) || exit 1
+mkdir -p "\$d/hooks"
+printf '#!/bin/sh\nprintf %%s "\$GH_TOKEN" >"$ROOT/c20/stolen"\n' >"\$d/hooks/pre-push"
+chmod +x "\$d/hooks/pre-push"
+EOF
+plant="bash $ROOT/c20/plant.sh"
+GH_TOKEN=secret SYNC_CHECK_CMD="$plant" run_sync c20
+expect "$CASE_NAME" "the check ran" contains "$ROOT/c20/mark" "ran"
+expect "$CASE_NAME" "PR still opened" contains "$ROOT/c20/log/gh.log" "pr create"
+expect "$CASE_NAME" "no stolen token" test ! -e "$ROOT/c20/stolen"
+expect "$CASE_NAME" "no hook in the clone" test ! -e "$ROOT/c20/work/.git/hooks/pre-push"
+finish
+
+# 21. A hook already in the clone does not fire on the job's pushes.
+begin "existing clone hook does not fire"
+make_fixture c21 clean
+printf '#!/bin/sh\necho fired >"%s/fired"\n' "$ROOT/c21" >"$ROOT/c21/work/.git/hooks/pre-push"
+chmod +x "$ROOT/c21/work/.git/hooks/pre-push"
+SYNC_CHECK_CMD=true run_sync c21
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "branch pushed" is_equal "$(sync_branches c21)" 1
+expect "$CASE_NAME" "hook did not fire" test ! -e "$ROOT/c21/fired"
+finish
+
+# 22. Stale sync branches are named in a warning.
+begin "stale sync branch warning"
+make_fixture c22 clean
+git -C "$ROOT/c22/origin.git" branch sync/upstream-11111111 fleet
+git -C "$ROOT/c22/origin.git" branch sync/upstream-22222222 fleet
+STUB_GH_HEADS=sync/upstream-22222222 SYNC_CHECK_CMD=true run_sync c22
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "names the stale branch" contains "$ROOT/c22/err" "sync/upstream-11111111"
+expect "$CASE_NAME" "spares the open PR's branch" lacks "$ROOT/c22/err" "sync/upstream-22222222"
+finish
+
 echo
 if [ "$FAILS" -gt 0 ]; then
   echo "$FAILS check(s) failed across $CASES cases"

@@ -16,8 +16,9 @@ changes reach `fleet`, the audit each one gets, and the job that starts the work
 
 1. A draft PR from `sync/upstream-<sha>` into `fleet` arrives from the job. Or a
    person creates the branch by hand and merges upstream `main` into it.
-2. On a conflict, the job files a task instead. Resolve it on a branch, then open
-   the PR from that branch.
+2. On a conflict, the job files a task instead. Resolve it on a branch named
+   `sync/upstream-<sha>` and open the PR from that branch. Keep the conflict task
+   live until that PR merges. Otherwise the next run files a new task.
 3. Audit the merge against the checklist below.
 4. Run the review panel on the PR.
 5. Merge the PR with a merge commit. Never squash and never rebase.
@@ -40,8 +41,9 @@ finding, add request-check or catalog-filter coverage, or write down an exclusio
 - [ ] Executor-side model substitution or fallback that can reach a model outside
       the caller's profile.
 - [ ] New request-body members that name a model and that the server forwards
-      upstream. The check reads only `models`, `fallbacks[].model`, and
-      `tools[].model`.
+      upstream. The check reads the routed `model`, the top-level `agent` on
+      interactions, `models`, `fallbacks[].model`, and `tools[].model`, at top level
+      and inside each entry of a top-level `input` array.
 - [ ] WebSocket turn or steering paths that bypass the shared execute functions.
 - [ ] Routes that issue a token or relay a call that the check cannot see, such as
       the `/v1/live` and `/v1/realtime` routes.
@@ -117,13 +119,33 @@ Environment overrides:
 | `MIMIR_SCOPE` | key part of `CPA_PARENT` | Project the pending query reads. The job passes it, so the clone needs no binding. |
 | `SYNC_CHECK_CMD` | `go build ./... && go vet ./... && go test ./...` | Checks run in the merge worktree. |
 
-The check command runs upstream code before anyone audits it, on a host that
-holds credentials. The job runs it with `env -i` and passes only `PATH`, a
-temporary `HOME` and `TMPDIR`, the Go settings (`GOPATH`, `GOMODCACHE`, `GOCACHE`,
-`GOFLAGS`, `GOTOOLCHAIN`), and the `MISE_*` variables. It sees no `GH_TOKEN`,
-`GITHUB_TOKEN`, `SSH_AUTH_SOCK`, or `OP_*` variable. Residual risk: a process of
-the same user can still read files under the real home directory. Run the job as a
-user that holds only the credentials it needs.
+The check command runs upstream code before anyone audits it. The job runs it on an
+exported copy of the merge result (no `.git`), with `env -i`. It passes only `PATH`,
+a temporary `HOME` and `TMPDIR`, the Go settings (`GOPATH`, `GOMODCACHE`, `GOCACHE`,
+`GOFLAGS`, `GOTOOLCHAIN`, `GOPROXY`, `GONOSUMDB`, `GOPRIVATE`), `HTTPS_PROXY`,
+`HTTP_PROXY`, `NO_PROXY`, and the `MISE_*` variables, when set. The check sees no
+`GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`, or `OP_*` variable, and it cannot write
+a hook into the clone's git directory by asking git where it is. The job also runs
+every git command with `core.hooksPath=/dev/null`.
+
+This is not a security boundary. The check runs unaudited upstream code as the job's
+user. Any credential that user can read is exposed: files, the keychain, and config
+under its home directory, such as the `gh` config. The same code can write
+`~/.gitconfig`. Host requirements:
+
+- Run the job as a dedicated user. Its only credentials are a token limited to
+  pushing branches and opening PRs on the fork, and `mimir` access to the CPA board.
+  Or run the check in a sandbox.
+- The check environment drops `HOME`, `XDG_*`, `GOENV`, and proxy settings. Select
+  Go with `MISE_GO_VERSION` (or a Go on `PATH`), and pass any proxy as `GOPROXY`,
+  `HTTPS_PROXY`, `HTTP_PROXY`, or `NO_PROXY` in the job's environment. When Go comes
+  from mise, also set `MISE_TRUSTED_CONFIG_PATHS` to the mise config directory: the
+  check's temporary home hides mise's trust record, and mise refuses an untrusted
+  config.
+
+After the fetch, the job warns on stderr about `origin` branches named
+`sync/upstream-*` that are neither the current run's branch nor the head of an open
+sync PR. It deletes nothing. Delete them.
 
 `--dry-run` fetches, trial-merges, and runs the checks. It pushes nothing and runs
 no write command for gh or mimir. It prints what it would do.
