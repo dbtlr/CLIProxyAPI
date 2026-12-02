@@ -55,6 +55,8 @@ finding, add request-check or catalog-filter coverage, or write down an exclusio
 - [ ] Route defaults or alias mappings that change the routed model name.
 - [ ] Each finding has request-check or catalog-filter coverage, or a documented
       exclusion.
+- [ ] A change to the `go` line in `go.mod`. Set `.tool-versions` to the same
+      version in the merge, so plain `go` commands keep working in a checkout.
 
 The job lists the routes that upstream added in the PR body (every added line in a
 non-test Go file under `internal/api` or `sdk` that registers a route), and the new
