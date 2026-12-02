@@ -19,8 +19,10 @@
 #   7. Trial-merges upstream/main into origin/fleet (merge commit) in a temporary
 #      worktree that is always removed on exit.
 #   8. On conflict: files a task, prints "conflict", exits 2.
-#   9. On a clean merge: pushes sync/upstream-<sha>, opens a draft PR against fleet,
-#      prints "opened".
+#   9. On a clean merge: writes the upstream base (the nearest v* tag of upstream/main)
+#      to scripts/fleet/upstream-base inside the merge commit, pushes
+#      sync/upstream-<sha>, opens a draft PR against fleet, prints "opened". The fleet
+#      build reads its version from that file (scripts/fleet/build.sh).
 #
 # The job runs no repository code: no build, test, or hook. It only runs git fetch,
 # merge, and push, gh, and mimir.
@@ -48,6 +50,10 @@ CPA_PARENT=${CPA_PARENT:-CPA-10}
 MIMIR_SCOPE=${MIMIR_SCOPE:-${CPA_PARENT%%-*}}
 
 DRY_RUN=0
+# Every git call runs with hooks turned off: the job runs no hook of any kind.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
+# The fleet build reads its upstream base version from this file.
+BASE_FILE=scripts/fleet/upstream-base
 
 usage() {
   # Print the leading comment block, without the comment markers.
@@ -131,6 +137,10 @@ write_body() {
     echo
     echo "- Upstream range: \`$BASE_SHORT..$SHA\`"
     echo "- Upstream commits: $COMMIT_COUNT"
+    if [ -n "$BASE_NOTE" ]; then
+      echo
+      printf '%s\n' "$BASE_NOTE"
+    fi
     echo
     echo "## Checks"
     echo
@@ -205,6 +215,7 @@ if git rev-parse --verify --quiet "refs/remotes/origin/$BRANCH" >/dev/null; then
 fi
 
 # 7. Trial merge in a temporary worktree.
+UPSTREAM_BASE=$(git describe --tags --match 'v[0-9]*' --abbrev=0 upstream/main 2>/dev/null || true)
 BASE=$(git merge-base origin/fleet upstream/main)
 BASE_SHORT=$(git rev-parse --short=8 "$BASE")
 COMMIT_COUNT=$(git rev-list --count "$BASE..upstream/main")
@@ -213,7 +224,7 @@ WORKTREE="$TMP_ROOT/worktree"
 git worktree add --detach "$WORKTREE" origin/fleet >/dev/null 2>&1 || die "could not create the worktree"
 TITLE="merge: upstream main $SHA into fleet"
 
-if ! git -C "$WORKTREE" merge --no-ff --no-edit -m "$TITLE" upstream/main >/dev/null; then
+if ! git -C "$WORKTREE" merge --no-ff --no-edit --no-verify -m "$TITLE" upstream/main >/dev/null; then
   # 8. Conflict.
   conflicts=$(git -C "$WORKTREE" diff --name-only --diff-filter=U || true)
   git -C "$WORKTREE" merge --abort >/dev/null 2>&1 || true
@@ -225,7 +236,8 @@ $conflicts
 
 Upstream range: $BASE_SHORT..$SHA ($COMMIT_COUNT commits).
 
-Next step: resolve on a branch per docs/fleet/upstream-sync.md."
+Next step: resolve on a branch per docs/fleet/upstream-sync.md. In the merge, set
+$BASE_FILE to the upstream base: ${UPSTREAM_BASE:-the nearest v* tag of upstream main}."
   if [ "$DRY_RUN" = 1 ]; then
     echo "dry-run: would file task: fleet conflicts with upstream main $SHA (parent $CPA_PARENT)"
     printf '%s\n' "$desc"
@@ -238,7 +250,20 @@ Next step: resolve on a branch per docs/fleet/upstream-sync.md."
   exit 2
 fi
 
-# 9. Clean merge.
+# 9. Clean merge. Record the upstream base inside the merge commit, so the commit alone
+# fixes the build's version. Amending keeps both parents.
+BASE_NOTE=""
+if [ -z "$UPSTREAM_BASE" ]; then
+  warn "no v* tag reaches upstream/main; $BASE_FILE left unchanged"
+elif [ "$(cat "$WORKTREE/$BASE_FILE" 2>/dev/null || true)" != "$UPSTREAM_BASE" ]; then
+  mkdir -p "$(dirname "$WORKTREE/$BASE_FILE")"
+  printf '%s\n' "$UPSTREAM_BASE" >"$WORKTREE/$BASE_FILE"
+  git -C "$WORKTREE" add "$BASE_FILE"
+  git -C "$WORKTREE" commit --amend --no-edit --no-verify -q ||
+    die "could not record $BASE_FILE in the merge commit"
+  BASE_NOTE="The merge commit also sets \`$BASE_FILE\` to \`$UPSTREAM_BASE\`, the nearest v* tag of upstream main. The fleet build reads its version from it."
+fi
+
 BODY="$TMP_ROOT/body.md"
 write_body "$BODY"
 

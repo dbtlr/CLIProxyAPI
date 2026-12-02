@@ -9,6 +9,10 @@ changes reach `fleet`, the audit each one gets, and the job that starts the work
   upstream `main`.
 - The fork's `main` and `dev` branches mirror upstream `main` and `dev`. They carry
   no fork-only commits. The job fast-forwards them and never forces a push.
+- `scripts/fleet/upstream-base` names the upstream release that `fleet` is based on:
+  the nearest `v*` tag of the merged upstream `main`. Each sync merge sets it. The
+  [fleet build](build.md) reads its version from this file, so a commit alone fixes
+  the binary.
 - Fork-only code lives in fork-only files where possible. Each edit to an upstream
   file is a future merge conflict.
 
@@ -17,7 +21,8 @@ changes reach `fleet`, the audit each one gets, and the job that starts the work
 1. A draft PR from `sync/upstream-<sha>` into `fleet` arrives from the job. Or a
    person creates the branch by hand and merges upstream `main` into it.
 2. On a conflict, the job files a task instead. Resolve it on a branch named
-   `sync/upstream-<sha>` and open the PR from that branch. Keep the conflict task
+   `sync/upstream-<sha>` and open the PR from that branch. In the merge commit, set
+   `scripts/fleet/upstream-base` to the tag the task names. Keep the conflict task
    live until that PR merges. Otherwise the next run files a new task.
 3. Audit the merge against the checklist below.
 4. Run `go build ./...`, `go vet ./...`, and `go test ./...` on the PR branch. The
@@ -55,6 +60,9 @@ finding, add request-check or catalog-filter coverage, or write down an exclusio
 - [ ] Route defaults or alias mappings that change the routed model name.
 - [ ] Each finding has request-check or catalog-filter coverage, or a documented
       exclusion.
+- [ ] `scripts/fleet/upstream-base` names the nearest `v*` tag of the merged upstream
+      `main`: the output of `git describe --tags --match 'v[0-9]*' --abbrev=0
+      upstream/main`. Use the same command when you resolve a conflict by hand.
 - [ ] A change to the `go` line in `go.mod`. Set `.tool-versions` to the same
       version in the merge, so plain `go` commands keep working in a checkout.
 
@@ -97,7 +105,15 @@ runs from a clone of the fork with the remotes `origin` and `upstream`. One run:
    `origin` already has the branch `sync/upstream-<sha>` and no open PR uses it, the
    run stops with exit 1 and names the branch. Delete the branch or open its PR.
 6. Trial-merges upstream `main` into `origin/fleet` in a temporary worktree.
-7. Opens a draft PR from `sync/upstream-<sha>`, or files a task on a conflict.
+7. On a clean merge, writes the nearest `v*` tag of upstream `main` to
+   `scripts/fleet/upstream-base` inside the merge commit. It then opens a draft PR from
+   `sync/upstream-<sha>`. On a conflict, it files a task that names the tag.
+
+Every git command in the job runs with hooks turned off.
+
+The base file changes only in a sync merge. When upstream tags a release on a commit
+that `fleet` already contains, the file keeps the older tag until the next upstream
+commit arrives and its sync merge updates it.
 
 | Output | Exit code | Meaning |
 | --- | --- | --- |
