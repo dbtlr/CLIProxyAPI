@@ -1,10 +1,13 @@
 package handlers
 
 import (
+	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
@@ -83,6 +86,44 @@ func (h *BaseAPIHandler) checkRequestAccess(ctx context.Context, requestedModel,
 	}
 	accessprofile.LogRefusal(requestCheckRoute(ctx, execOptions), requestedModel, reason)
 	return UnknownModelError(requestedModel)
+}
+
+// checkRoutedRequestAccess applies the request check to a request routing accepted.
+// It returns routeErr unchanged when routing already refused the request.
+func (h *BaseAPIHandler) checkRoutedRequestAccess(ctx context.Context, routeErr *interfaces.ErrorMessage, requestedModel, normalizedModel string, decision modelRouteDecision, execOptions modelExecutionOptions, body []byte) *interfaces.ErrorMessage {
+	if routeErr != nil {
+		return routeErr
+	}
+	return h.checkRequestAccess(ctx, requestedModel, normalizedModel, decision, execOptions, body)
+}
+
+// checkStreamRequestAccess applies the request check to a streaming request routed to
+// a plugin executor. It returns a closed channel holding the refusal, or nil when the
+// request is allowed.
+func (h *BaseAPIHandler) checkStreamRequestAccess(ctx context.Context, requestedModel string, decision modelRouteDecision, execOptions modelExecutionOptions, body []byte) <-chan *interfaces.ErrorMessage {
+	errMsg := h.checkRequestAccess(ctx, requestedModel, "", decision, execOptions, body)
+	if errMsg == nil {
+		return nil
+	}
+	errChan := make(chan *interfaces.ErrorMessage, 1)
+	errChan <- errMsg
+	close(errChan)
+	return errChan
+}
+
+// UnknownModelError is the error routing returns for a model it cannot route, built
+// the same way: status 400 with the model name inserted through ojson. The access
+// profile request check answers a refused model with it.
+func UnknownModelError(modelName string) *interfaces.ErrorMessage {
+	body := `{"error":{"message":"","type":"invalid_request_error","code":"model_not_found","param":"model"}}`
+	body, errSet := ojson.Set(body, "error.message", "unknown provider for model "+modelName)
+	if errSet != nil {
+		body = `{"error":{"message":"unknown provider for model","type":"invalid_request_error","code":"model_not_found","param":"model"}}`
+	}
+	return &interfaces.ErrorMessage{
+		StatusCode: http.StatusBadRequest,
+		Error:      errors.New(body),
+	}
 }
 
 // RefuseSteeringTurn applies the request check to a Responses WebSocket turn that does

@@ -376,18 +376,13 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		return nil, nil, errChan
 	}
 	if routeDecision.ExecutorPluginID != "" {
-		if errMsg := h.checkRequestAccess(ctx, modelName, "", routeDecision, execOptions, rawJSON); errMsg != nil {
-			errChan := make(chan *interfaces.ErrorMessage, 1)
-			errChan <- errMsg
-			close(errChan)
+		if errChan := h.checkStreamRequestAccess(ctx, modelName, routeDecision, execOptions, rawJSON); errChan != nil {
 			return nil, nil, errChan
 		}
 		return h.streamWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions)
-	if errMsg == nil {
-		errMsg = h.checkRequestAccess(ctx, modelName, normalizedModel, routeDecision, execOptions, rawJSON)
-	}
+	errMsg = h.checkRoutedRequestAccess(ctx, errMsg, modelName, normalizedModel, routeDecision, execOptions, rawJSON)
 	if errMsg != nil {
 		errChan := make(chan *interfaces.ErrorMessage, 1)
 		errChan <- errMsg
