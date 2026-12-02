@@ -73,9 +73,7 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 		return h.executeWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions)
-	if errMsg == nil {
-		errMsg = h.checkRequestAccess(ctx, modelName, normalizedModel, routeDecision, execOptions, rawJSON)
-	}
+	errMsg = h.checkRoutedRequestAccess(ctx, errMsg, modelName, normalizedModel, routeDecision, execOptions, rawJSON)
 	if errMsg != nil {
 		return nil, nil, errMsg
 	}
@@ -176,9 +174,7 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 		return h.countWithPluginExecutor(ctx, handlerType, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, false, routeDecision, execOptions)
-	if errMsg == nil {
-		errMsg = h.checkRequestAccess(ctx, modelName, normalizedModel, routeDecision, execOptions, rawJSON)
-	}
+	errMsg = h.checkRoutedRequestAccess(ctx, errMsg, modelName, normalizedModel, routeDecision, execOptions, rawJSON)
 	if errMsg != nil {
 		return nil, nil, errMsg
 	}

@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"bytes"
 	"maps"
 	"net/http"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -803,18 +801,10 @@ func (h *BaseAPIHandler) WriteModelListResponse(c *gin.Context, sourceFormat str
 		}
 	}
 
-	// The caller's access profile applies to the final catalog, after plugins.
-	filtered, errFilter := accessprofile.FilterCatalog(accessprofile.FromGin(c, h.CurrentConfig()), sourceFormat, body)
-	if errFilter != nil {
-		c.Writer.Header().Del("Content-Length")
-		lifecycle.complete(pluginapi.RequestCompletionFailed, http.StatusBadGateway, errFilter)
-		c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"message": "Invalid model catalog", "type": "api_error"}})
+	body, ok := h.filterModelList(c, lifecycle, sourceFormat, body)
+	if !ok {
 		return
 	}
-	if !bytes.Equal(filtered, body) {
-		c.Writer.Header().Del("Content-Length")
-	}
-	body = filtered
 
 	if modelID, detail := c.Get(ModelDetailIDContextKey); detail {
 		c.Writer.Header().Del("Content-Length")

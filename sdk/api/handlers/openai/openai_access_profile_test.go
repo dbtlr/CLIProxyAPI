@@ -218,3 +218,55 @@ func TestResponsesWebsocketFiltersAgentListWithEachTurnsProfile(t *testing.T) {
 		t.Errorf("turn 2 description: %q", second)
 	}
 }
+
+func TestAuthenticateResponsesWebsocketTurnOnNilHandler(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+	principal, errAuth := (*OpenAIResponsesAPIHandler)(nil).authenticateResponsesWebsocketTurn(nil, req, []byte("{}"), "m", false)
+	if principal != "" || errAuth != nil {
+		t.Fatalf("principal = %q, error = %#v", principal, errAuth)
+	}
+}
+
+// profileCallerContext returns a gin context for a caller the built-in key check
+// accepted with key, with no profile attached.
+func profileCallerContext(key string) *gin.Context {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+	builtInCaller(c, key)
+	return c
+}
+
+func TestCallerProfileResolvesFromTheCurrentConfig(t *testing.T) {
+	handler := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(profileHandlerConfig(), nil))
+	profile := handler.callerProfile(profileCallerContext("k-gpt"))
+	if !profile.Allows(profileGPTModel) || profile.Allows(profileClaudeModel) {
+		t.Fatalf("caller profile of k-gpt allows gpt=%v claude=%v", profile.Allows(profileGPTModel), profile.Allows(profileClaudeModel))
+	}
+}
+
+// The profile a connection was authenticated with still limits its steering frames
+// after a reload lifts the restriction from the caller's key.
+func TestSteerModelCheckKeepsTheConnectionProfileAfterReload(t *testing.T) {
+	handler := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(profileHandlerConfig(), nil))
+	check := handler.newSteerModelCheck(profileCallerContext("k-gpt"), true)
+	handler.UpdateClients(&sdkconfig.SDKConfig{APIKeys: []string{"k-gpt"}})
+
+	if errMsg := check.refuse([]byte(`{"type":"response.steer","model":"` + profileClaudeModel + `","input":"x"}`)); errMsg == nil {
+		t.Fatal("steering frame naming a model outside the connection profile was not refused")
+	}
+}
+
+// A frame that is not valid JSON is left to the input reader as before, even when it
+// reads as a steering frame naming a disallowed model.
+func TestSteerModelCheckIgnoresMalformedFrame(t *testing.T) {
+	handler := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(profileHandlerConfig(), nil))
+	check := handler.newSteerModelCheck(profileCallerContext("k-gpt"), true)
+
+	if errMsg := check.refuse([]byte(`{"type":"response.steer","model":"` + profileClaudeModel + `"`)); errMsg != nil {
+		t.Fatalf("malformed frame refused: %#v", errMsg)
+	}
+	if errMsg := check.refuse([]byte(`{"type":"response.steer","model":"` + profileClaudeModel + `"}`)); errMsg == nil {
+		t.Fatal("well-formed frame naming a disallowed model was not refused")
+	}
+}
