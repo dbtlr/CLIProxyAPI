@@ -890,7 +890,6 @@ func (h *OpenAIAPIHandler) VideosRetrieve(c *gin.Context) {
 
 	c.Header("Content-Type", "application/json")
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
-	// Retrieving a video job, or its content, runs no model.
 	cliCtx = handlers.WithoutModelCall(cliCtx)
 	selectedAuthID := ""
 	cliCtx = h.contextWithVideoAuthBinding(cliCtx, videoID)
@@ -955,7 +954,6 @@ func (h *OpenAIAPIHandler) VideosContent(c *gin.Context) {
 	payload, _ = ojson.SetBytes(payload, "request_id", videoID)
 
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
-	// Retrieving a video job, or its content, runs no model.
 	cliCtx = handlers.WithoutModelCall(cliCtx)
 	selectedAuthID := ""
 	cliCtx = h.contextWithVideoAuthBinding(cliCtx, videoID)
@@ -1088,7 +1086,6 @@ func (h *OpenAIAPIHandler) collectXAIVideosNative(c *gin.Context, rawJSON []byte
 	videoID := videoIDFromPayload(rawJSON)
 	executionModel := model
 	if !bindCreatedVideoAuth {
-		// Retrieving a video job runs no model.
 		cliCtx = handlers.WithoutModelCall(cliCtx)
 		cliCtx = h.contextWithVideoAuthBinding(cliCtx, videoID)
 		executionModel = h.modelWithVideoAuthBinding(videoID, model)

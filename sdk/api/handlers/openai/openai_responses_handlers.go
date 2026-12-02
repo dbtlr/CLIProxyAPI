@@ -19,7 +19,6 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/MoeForge/moego/regexp"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/optimize-multi-agent-v2"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	. "github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
@@ -897,24 +896,13 @@ func (h *OpenAIResponsesAPIHandler) Models() []map[string]any {
 // It returns a list of available AI models with their capabilities
 // and specifications in OpenAIResponses-compatible format.
 func (h *OpenAIResponsesAPIHandler) OpenAIResponsesModels(c *gin.Context) {
-	payload := gin.H{
-		"object": "list",
-		"data":   h.Models(),
-	}
-	// A restricted caller gets the catalog filtered by its access profile.
-	if profile := accessprofile.FromGin(c, h.CurrentConfig()); !profile.Unrestricted() {
-		body, errFilter := json.Marshal(payload)
-		if errFilter == nil {
-			body, errFilter = accessprofile.FilterCatalog(profile, "openai", body)
-		}
-		if errFilter != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"message": "Invalid model catalog", "type": "api_error"}})
-			return
-		}
-		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
+	if h.writeRestrictedResponsesModels(c) {
 		return
 	}
-	c.JSON(http.StatusOK, payload)
+	c.JSON(http.StatusOK, gin.H{
+		"object": "list",
+		"data":   h.Models(),
+	})
 }
 
 func (h *OpenAIResponsesAPIHandler) prepareCodexMultiAgentV2ToolsDoc(c *gin.Context, doc *ojson.Doc) bool {
@@ -943,7 +931,7 @@ func (h *OpenAIResponsesAPIHandler) prepareCodexMultiAgentV2ToolsDoc(c *gin.Cont
 		requestHeaders,
 		cfg.Client.Codex.OptimizeMultiAgentV2,
 		homeEnabled,
-		accessprofile.FromRequest(requestCtx, cfg),
+		requestAccessProfile(requestCtx, cfg),
 	)
 	if prepared && c != nil {
 		c.Set(multiagentv2.CodexMultiAgentV2ToolsPreparedContextKey, true)

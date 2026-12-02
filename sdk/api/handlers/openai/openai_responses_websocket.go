@@ -387,16 +387,16 @@ func truncateWebsocketCloseReason(reason string, maxBytes int) string {
 	return truncated.String()
 }
 
-func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Context, baseReq *http.Request, payload []byte, requestModelName string, updateRequestContext bool) (string, accessprofile.Profile, *interfaces.ErrorMessage) {
-	if h.AccessManager == nil {
-		return "", accessprofile.FromGin(c, h.CurrentConfig()), nil
+func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurnProfile(c *gin.Context, baseReq *http.Request, payload []byte, requestModelName string, updateRequestContext bool) (string, accessprofile.Profile, *interfaces.ErrorMessage) {
+	if h == nil || h.AccessManager == nil {
+		return "", h.callerProfile(c), nil
 	}
 	sourceReq := baseReq
 	if sourceReq == nil && c != nil {
 		sourceReq = c.Request
 	}
 	if sourceReq == nil {
-		return "", accessprofile.FromGin(c, h.CurrentConfig()), nil
+		return "", h.callerProfile(c), nil
 	}
 	authBody := payload
 	if requestModelName != "" && json.Valid(payload) && strings.TrimSpace(ojson.GetBytesNoCopy(payload, "model").String()) == "" {
@@ -431,7 +431,7 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 		}
 	}
 	if result == nil {
-		return "", accessprofile.FromGin(c, h.CurrentConfig()), nil
+		return "", h.callerProfile(c), nil
 	}
 	if c != nil && updateRequestContext {
 		c.Set("userApiKey", result.Principal)
@@ -449,7 +449,7 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 			c.Request = c.Request.WithContext(reqCtx)
 		}
 	}
-	return result.Principal, accessprofile.FromAuthentication(result.Provider, result.Principal, result.Metadata, h.CurrentConfig()), nil
+	return result.Principal, h.authenticatedProfile(result), nil
 }
 
 // ResponsesWebsocket handles websocket requests for /v1/responses.
@@ -535,22 +535,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	localInterrupt := newResponsesLocalInterrupt()
 	// Advanced on every upstream loss: input read under an older epoch predates the loss.
 	var inputEpoch atomic.Uint64
-	var steerCheck *steerModelCheck
-	if codexResponseSteering {
-		connectionKey := usage.APIKeyFromContext(c.Request.Context())
-		connectionProvider := usage.AccessProviderFromContext(c.Request.Context())
-		steerCheck = &steerModelCheck{
-			connection: accessprofile.FromGin(c, h.CurrentConfig()),
-			// With no metadata, the caller's profile resolves from the current config alone.
-			current: func() accessprofile.Profile {
-				return accessprofile.FromAuthentication(connectionProvider, connectionKey, nil, h.CurrentConfig())
-			},
-			route: accessprofile.RequestRoute(c),
-		}
-	}
 	input, inputDone := readResponsesWebsocketInput(socketCtx, cancelSocket, conn, func(payload []byte) error {
 		return h.forwardResponsesWebsocketInterrupt(socketCtx, passthroughSessionID, payload)
-	}, steerCheck, localInterrupt, writer, wsTimelineLog, &inputEpoch)
+	}, h.newSteerModelCheck(c, codexResponseSteering), localInterrupt, writer, wsTimelineLog, &inputEpoch)
 	var duplexInput <-chan cliproxyexecutor.WebsocketInput
 	if codexResponseSteering {
 		duplexInput = input
@@ -750,7 +737,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		}
 		// Home may have written the last dispatch's usage identity into userApiKey.
 		c.Set(handlers.WebsocketCallerScopeKey, upgradeScope)
-		if _, _, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, payload, requestModelName, true); errAuth != nil {
+		if _, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, payload, requestModelName, true); errAuth != nil {
 			h.LoggingAPIResponseError(context.WithValue(context.Background(), "gin", c), errAuth)
 			markAPIResponseTimestamp(c)
 			errorPayload, errWrite := writeResponsesWebsocketError(writer, wsTimelineLog, errAuth)
@@ -1068,16 +1055,14 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				var routedModel func() string
 				cliCtx, routedModel = handlers.WithRoutedModelRecorder(cliCtx)
 				cliCtx = cliproxyexecutor.WithWebsocketTurnAuthorizer(cliCtx, func(turnPayload []byte) ([]byte, error) {
-					principal, turnProfile, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, turnPayload, modelName, false)
+					principal, turnProfile, errAuth := h.authenticateResponsesWebsocketTurnProfile(c, upgradeRequest, turnPayload, modelName, false)
 					if errAuth == nil && principal != "" && principal != boundPrincipal {
 						errAuth = &interfaces.ErrorMessage{
 							StatusCode: http.StatusUnauthorized,
 							Error:      errors.New("client credential changed during the websocket stream; reconnect"),
 						}
 					}
-					if errAuth == nil {
-						errAuth = handlers.RefuseSteeringTurn(c, turnProfile, routedModel(), modelName, turnPayload)
-					}
+					errAuth = refuseSteeringTurn(errAuth, c, turnProfile, routedModel(), modelName, turnPayload)
 					if errAuth == nil {
 						return nil, nil
 					}
