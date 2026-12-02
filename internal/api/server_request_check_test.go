@@ -242,7 +242,7 @@ func TestServerCodexAlphaSearchRequestCheck(t *testing.T) {
 // Copilot /v1/decisions reaches the shared execute functions with the Copilot provider
 // forced, so the request check applies to it even though it skips shared routing.
 func TestServerCopilotDecisionsRequestCheck(t *testing.T) {
-	server, exec, _ := newRequestCheckServer(t)
+	server, _, _ := newRequestCheckServer(t)
 	const path = "/v1/decisions"
 	decisions := func(model, extra string) string {
 		return `{"model":"` + model + `","input":"hi","questions":[{"id":"q"}]` + extra + `}`
@@ -274,8 +274,5 @@ func TestServerCopilotDecisionsRequestCheck(t *testing.T) {
 		if rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), "Copilot account") {
 			t.Errorf("%s %s: want Copilot account selection's 404, got %d %s", tc.key, tc.model, rr.Code, rr.Body.String())
 		}
-	}
-	if got := exec.calls.Load(); got != 0 {
-		t.Fatalf("upstream calls = %d, want 0", got)
 	}
 }

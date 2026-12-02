@@ -216,8 +216,9 @@
 // reads the request: payload translation and payload configuration run afterwards,
 // unchanged.
 //
-// A refused request is answered exactly as the route answers a model it does not
-// serve, so a refusal does not reveal whether the model exists:
+// A refused request does not reveal whether the model exists. It is answered exactly
+// as the route answers a model it does not serve, except where a case below says
+// otherwise:
 //
 //   - A route that reaches routing with the name answers with the error shared
 //     routing returns for an unknown model, serialized as that route serializes it
