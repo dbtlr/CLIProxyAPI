@@ -20,8 +20,11 @@ changes reach `fleet`, the audit each one gets, and the job that starts the work
    `sync/upstream-<sha>` and open the PR from that branch. Keep the conflict task
    live until that PR merges. Otherwise the next run files a new task.
 3. Audit the merge against the checklist below.
-4. Run the review panel on the PR.
-5. Merge the PR with a merge commit. Never squash and never rebase.
+4. Run `go build ./...`, `go vet ./...`, and `go test ./...` on the PR branch. The
+   job runs none of them. See [Known flaky upstream tests](#known-flaky-upstream-tests)
+   before you blame the merge for a failure.
+5. Run the review panel on the PR.
+6. Merge the PR with a merge commit. Never squash and never rebase.
 
 A merge commit keeps the upstream commits in `fleet` history. Git then knows they
 are merged, and the next sync does not replay them. A squash or rebase rewrites
@@ -41,9 +44,10 @@ finding, add request-check or catalog-filter coverage, or write down an exclusio
 - [ ] Executor-side model substitution or fallback that can reach a model outside
       the caller's profile.
 - [ ] New request-body members that name a model and that the server forwards
-      upstream. The check reads the routed `model`, the top-level `agent` on
-      interactions, `models`, `fallbacks[].model`, and `tools[].model`, at top level
-      and inside each entry of a top-level `input` array.
+      upstream. The check reads the routed `model` and the interactions `agent`;
+      `models` (top-level array); `fallbacks[].model` (top-level array); and
+      `tools[].model` in a top-level `tools` array and in a `tools` array of any
+      entry of a top-level `input` array.
 - [ ] WebSocket turn or steering paths that bypass the shared execute functions.
 - [ ] Routes that issue a token or relay a call that the check cannot see, such as
       the `/v1/live` and `/v1/realtime` routes.
@@ -80,33 +84,34 @@ that git does not link to the original, so the full sync later conflicts on it.
 runs from a clone of the fork with the remotes `origin` and `upstream`. One run:
 
 1. Fetches both remotes and fast-forwards the mirrors.
-2. Stops when `fleet` already contains upstream `main`.
-3. Stops when a sync is already pending: any open PR against `fleet` from a
-   `sync/upstream-*` branch, or any live task in the CPA project whose title
-   contains `fleet conflicts with upstream main`. The rule does not depend on the
-   upstream commit, so an upstream that moves again does not open a second PR or
-   task. A failed `gh` or `mimir` query stops the run with exit 1 before any write.
-   When `origin` already has the branch `sync/upstream-<sha>` and no open PR uses
-   it, the run stops with exit 1 and names the branch. Delete the branch or open
-   its PR.
-4. Trial-merges upstream `main` into `origin/fleet` in a temporary worktree.
-5. Opens a draft PR from `sync/upstream-<sha>`, or files a task on a conflict.
+2. Reads the pending state: any open PR against `fleet` from a `sync/upstream-*`
+   branch, or any live task in the CPA project whose title contains
+   `fleet conflicts with upstream main`. A failed `gh` or `mimir` query stops the run
+   with exit 1 before any write.
+3. Warns about stale `sync/upstream-*` branches on `origin` (see below).
+4. Stops when `fleet` already contains upstream `main`.
+5. Stops when a sync is already pending. The rule does not depend on the upstream
+   commit, so an upstream that moves again does not open a second PR or task. When
+   `origin` already has the branch `sync/upstream-<sha>` and no open PR uses it, the
+   run stops with exit 1 and names the branch. Delete the branch or open its PR.
+6. Trial-merges upstream `main` into `origin/fleet` in a temporary worktree.
+7. Opens a draft PR from `sync/upstream-<sha>`, or files a task on a conflict.
 
 | Output | Exit code | Meaning |
 | --- | --- | --- |
 | `up to date` | 0 | `fleet` contains upstream `main`. |
 | `already pending: ...` | 0 | An open sync PR or a live conflict task exists. The text names it. |
-| `opened` | 0 | The PR is open and the checks passed. |
-| `opened` | 3 | The PR is open and the checks failed. |
+| `opened` | 0 | The draft PR is open. |
 | `conflict` | 2 | The merge conflicts. The job filed a task. |
 | (error text) | 1 | The run failed, a query failed, or a leftover branch exists. Read stderr. |
 
 A refused mirror push is not an error. The job prints a warning on stderr and
 continues.
 
-The PR body states the upstream range and commit count, the check result with the
-failing lines (or the last 60 lines of the log when none match), the routes
-and handler files that upstream added, and a link to the audit checklist.
+The PR body states the upstream range and commit count, that the job ran no build or
+tests and that the reviewer must run `go build ./...`, `go vet ./...`, and
+`go test ./...` before merging, the routes and handler files that upstream added, and
+a link to the audit checklist.
 
 Environment overrides:
 
@@ -117,38 +122,23 @@ Environment overrides:
 | `ORIGIN_REPO` | `dbtlr/CLIProxyAPI` | The fork, as `owner/name`. |
 | `CPA_PARENT` | `CPA-10` | Parent of the conflict task. |
 | `MIMIR_SCOPE` | key part of `CPA_PARENT` | Project the pending query reads. The job passes it, so the clone needs no binding. |
-| `SYNC_CHECK_CMD` | `go build ./... && go vet ./... && go test ./...` | Checks run in the merge worktree. |
 
-The check command runs upstream code before anyone audits it. The job runs it on an
-exported copy of the merge result (no `.git`), with `env -i`. It passes only `PATH`,
-a temporary `HOME` and `TMPDIR`, the Go settings (`GOPATH`, `GOMODCACHE`, `GOCACHE`,
-`GOFLAGS`, `GOTOOLCHAIN`, `GOPROXY`, `GONOSUMDB`, `GOPRIVATE`), `HTTPS_PROXY`,
-`HTTP_PROXY`, `NO_PROXY`, and the `MISE_*` variables, when set. The check sees no
-`GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`, or `OP_*` variable, and it cannot write
-a hook into the clone's git directory by asking git where it is. The job also runs
-every git command with `core.hooksPath=/dev/null`.
+The job runs no repository code: no build, no tests, no hooks, and nothing from
+upstream. It runs only `git fetch`, `git merge`, and `git push`, `gh`, and `mimir`.
+Upstream code is first run by the reviewer, during the audit. The job needs only a
+token limited to pushing branches and opening PRs on the fork, and `mimir` access to
+the CPA board. As least privilege, run it as a dedicated user that holds only those
+credentials. The host needs no Go toolchain.
 
-This is not a security boundary. The check runs unaudited upstream code as the job's
-user. Any credential that user can read is exposed: files, the keychain, and config
-under its home directory, such as the `gh` config. The same code can write
-`~/.gitconfig`. Host requirements:
+On every run that gets past the fetch and the pending queries, including a run that
+ends at `up to date`, the job warns on stderr about `origin` branches named
+`sync/upstream-*` that are not the head of an open sync PR, so a branch left after a
+sync PR merged is reported. It deletes nothing. Delete them. The warning is skipped
+while a live conflict task exists, because the conflict resolution may be using one
+of those branches.
 
-- Run the job as a dedicated user. Its only credentials are a token limited to
-  pushing branches and opening PRs on the fork, and `mimir` access to the CPA board.
-  Or run the check in a sandbox.
-- The check environment drops `HOME`, `XDG_*`, `GOENV`, and proxy settings. Select
-  Go with `MISE_GO_VERSION` (or a Go on `PATH`), and pass any proxy as `GOPROXY`,
-  `HTTPS_PROXY`, `HTTP_PROXY`, or `NO_PROXY` in the job's environment. When Go comes
-  from mise, also set `MISE_TRUSTED_CONFIG_PATHS` to the mise config directory: the
-  check's temporary home hides mise's trust record, and mise refuses an untrusted
-  config.
-
-After the fetch, the job warns on stderr about `origin` branches named
-`sync/upstream-*` that are neither the current run's branch nor the head of an open
-sync PR. It deletes nothing. Delete them.
-
-`--dry-run` fetches, trial-merges, and runs the checks. It pushes nothing and runs
-no write command for gh or mimir. It prints what it would do.
+`--dry-run` fetches and trial-merges. It pushes nothing and runs no write command for
+gh or mimir. It prints what it would do.
 
 Test the script with `bash scripts/fleet/sync-upstream_test.sh`. The test builds
 fixture repositories and stub `gh` and `mimir` commands.

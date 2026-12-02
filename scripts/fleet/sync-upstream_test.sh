@@ -114,6 +114,14 @@ make_fixture() {
         'r.GET("/v1/models", h)
 r.POST("/v1/newroute", h)' "upstream adds a route"
       commit_file "$seed" sdk/api/handlers/newhandler.go 'package handlers' "upstream adds a handler"
+      # Files that would run code if the job ever built or tested the tree. The filter
+      # is not defined in any clone config, so it is inert; it only checks the merge copes.
+      printf 'all:\n\ttouch %s/marker-make\n' "$d" >"$seed/Makefile"
+      printf '#!/bin/sh\ntouch %s/marker-script\n' "$d" >"$seed/run.sh"
+      chmod +x "$seed/run.sh"
+      printf '* filter=plant\n' >"$seed/.gitattributes"
+      git -C "$seed" add -A
+      git -C "$seed" commit -q -m "upstream adds code-running files"
       ;;
     conflict)
       commit_file "$seed" shared.txt 'upstream line' "upstream edit"
@@ -163,7 +171,7 @@ ref_of() { git -C "$ROOT/$1/$2" rev-parse --verify --quiet "$3" 2>/dev/null || e
 begin "up to date"
 make_fixture c1 uptodate
 # In the uptodate variant upstream main equals the initial commit, already in fleet.
-SYNC_CHECK_CMD=true run_sync c1
+run_sync c1
 expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
 expect "$CASE_NAME" "prints up to date" contains "$ROOT/c1/out" "up to date"
 expect "$CASE_NAME" "no gh write" lacks "$ROOT/c1/log/gh.log" "pr create"
@@ -173,7 +181,7 @@ finish
 # 2. Already pending: open PR.
 begin "already pending (open PR)"
 make_fixture c2 clean
-STUB_GH_HEADS=$'feature/x\nsync/upstream-deadbeef' SYNC_CHECK_CMD=true run_sync c2
+STUB_GH_HEADS=$'feature/x\nsync/upstream-deadbeef' run_sync c2
 expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
 expect "$CASE_NAME" "prints already pending" contains "$ROOT/c2/out" "already pending"
 expect "$CASE_NAME" "no gh create" lacks "$ROOT/c2/log/gh.log" "pr create"
@@ -186,7 +194,7 @@ finish
 # 3. Already pending: open task.
 begin "already pending (open task)"
 make_fixture c3 clean
-STUB_MIMIR_LIST=CPA-99 SYNC_CHECK_CMD=true run_sync c3
+STUB_MIMIR_LIST=CPA-99 run_sync c3
 expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
 expect "$CASE_NAME" "prints already pending" contains "$ROOT/c3/out" "already pending"
 expect "$CASE_NAME" "no gh create" lacks "$ROOT/c3/log/gh.log" "pr create"
@@ -198,7 +206,7 @@ finish
 # 4. Conflict.
 begin "conflict"
 make_fixture c4 conflict
-SYNC_CHECK_CMD=true run_sync c4
+run_sync c4
 expect "$CASE_NAME" "exit 2" is_equal "$RC" 2
 expect "$CASE_NAME" "prints conflict" contains "$ROOT/c4/out" "conflict"
 expect "$CASE_NAME" "one mimir create task" is_equal \
@@ -215,7 +223,7 @@ finish
 # 5. Clean merge.
 begin "clean merge"
 make_fixture c5 clean
-SYNC_CHECK_CMD=true run_sync c5
+run_sync c5
 usha=$(git -C "$ROOT/c5/upstream.git" rev-parse --short=8 main)
 branch="sync/upstream-$usha"
 expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
@@ -229,7 +237,9 @@ expect "$CASE_NAME" "base is fleet" contains "$ROOT/c5/log/gh.log" "--base fleet
 expect "$CASE_NAME" "head is the branch" contains "$ROOT/c5/log/gh.log" "--head $branch"
 expect "$CASE_NAME" "body lists the new route" contains "$ROOT/c5/log/body.md" '/v1/newroute'
 expect "$CASE_NAME" "body lists the new handler" contains "$ROOT/c5/log/body.md" 'sdk/api/handlers/newhandler.go'
-expect "$CASE_NAME" "body says pass" contains "$ROOT/c5/log/body.md" 'Result: pass'
+expect "$CASE_NAME" "body says no build or tests ran" contains "$ROOT/c5/log/body.md" 'ran no build or tests'
+expect "$CASE_NAME" "body tells the reviewer to run go test" contains "$ROOT/c5/log/body.md" 'go test ./...'
+expect "$CASE_NAME" "body points at the flaky-test section" contains "$ROOT/c5/log/body.md" 'upstream-sync.md#known-flaky-upstream-tests'
 expect "$CASE_NAME" "body names the merge-commit rule" contains "$ROOT/c5/log/body.md" 'merge commit'
 expect "$CASE_NAME" "body links the checklist" contains "$ROOT/c5/log/body.md" 'docs/fleet/upstream-sync.md#audit-checklist'
 expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c5/log/mimir.log" "create"
@@ -237,20 +247,10 @@ expect "$CASE_NAME" "worktree removed" is_equal \
   "$(git -C "$ROOT/c5/work" worktree list | wc -l | tr -d ' ')" 1
 finish
 
-# 6. Clean merge with failing checks.
-begin "clean merge, failing checks"
-make_fixture c6 clean
-SYNC_CHECK_CMD=false run_sync c6
-expect "$CASE_NAME" "exit 3" is_equal "$RC" 3
-expect "$CASE_NAME" "prints opened" contains "$ROOT/c6/out" "opened"
-expect "$CASE_NAME" "PR still created" contains "$ROOT/c6/log/gh.log" "pr create"
-expect "$CASE_NAME" "body says fail" contains "$ROOT/c6/log/body.md" 'Result: fail'
-finish
-
 # 7. Mirrors fast-forward.
 begin "mirrors fast-forward"
 make_fixture c7 clean
-SYNC_CHECK_CMD=true run_sync c7
+run_sync c7
 expect "$CASE_NAME" "origin main equals upstream main" is_equal \
   "$(ref_of c7 origin.git refs/heads/main)" "$(ref_of c7 upstream.git refs/heads/main)"
 expect "$CASE_NAME" "origin dev equals upstream dev" is_equal \
@@ -264,7 +264,7 @@ git clone -q "$ROOT/c8/origin.git" "$ROOT/c8/other"
 commit_file "$ROOT/c8/other" stray.txt 'stray' "stray commit on origin main"
 git -C "$ROOT/c8/other" push -q origin main
 before=$(ref_of c8 origin.git refs/heads/main)
-SYNC_CHECK_CMD=true run_sync c8
+run_sync c8
 expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
 expect "$CASE_NAME" "warns" contains "$ROOT/c8/err" "warning"
 expect "$CASE_NAME" "origin main untouched" is_equal "$(ref_of c8 origin.git refs/heads/main)" "$before"
@@ -275,7 +275,7 @@ finish
 begin "dry run"
 make_fixture c9 clean
 before_main=$(ref_of c9 origin.git refs/heads/main)
-SYNC_CHECK_CMD=true run_sync c9 --dry-run
+run_sync c9 --dry-run
 expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
 expect "$CASE_NAME" "says dry-run" contains "$ROOT/c9/out" "dry-run"
 expect "$CASE_NAME" "no branch pushed" is_equal \
@@ -288,7 +288,7 @@ finish
 # 10. Dry run on a conflict files no task.
 begin "dry run, conflict"
 make_fixture c10 conflict
-SYNC_CHECK_CMD=true run_sync c10 --dry-run
+run_sync c10 --dry-run
 expect "$CASE_NAME" "exit 2" is_equal "$RC" 2
 expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c10/log/mimir.log" "create"
 finish
@@ -296,7 +296,7 @@ finish
 # 11. Pending because a different sha's sync PR is open (upstream moved on).
 begin "pending, different sha"
 make_fixture c11 clean
-STUB_GH_HEADS=sync/upstream-00000000 SYNC_CHECK_CMD=true run_sync c11
+STUB_GH_HEADS=sync/upstream-00000000 run_sync c11
 expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
 expect "$CASE_NAME" "already pending" contains "$ROOT/c11/out" "already pending"
 expect "$CASE_NAME" "no writes" is_equal "$(sync_branches c11)$(grep -c 'pr create' "$ROOT/c11/log/gh.log" || true)" 00
@@ -305,7 +305,7 @@ finish
 # 12. Pending because a live conflict task exists.
 begin "pending, conflict task for another sha"
 make_fixture c12 conflict
-STUB_MIMIR_LIST=CPA-77 SYNC_CHECK_CMD=true run_sync c12
+STUB_MIMIR_LIST=CPA-77 run_sync c12
 expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
 expect "$CASE_NAME" "already pending" contains "$ROOT/c12/out" "already pending"
 expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c12/log/mimir.log" "create"
@@ -314,7 +314,7 @@ finish
 # 13. gh query fails.
 begin "gh query fails"
 make_fixture c13 clean
-STUB_GH_FAIL_LIST=1 SYNC_CHECK_CMD=true run_sync c13
+STUB_GH_FAIL_LIST=1 run_sync c13
 expect "$CASE_NAME" "exit 1" is_equal "$RC" 1
 expect "$CASE_NAME" "names the query" contains "$ROOT/c13/err" "gh query"
 expect "$CASE_NAME" "no writes" is_equal "$(sync_branches c13)$(grep -c 'pr create' "$ROOT/c13/log/gh.log" || true)" 00
@@ -323,7 +323,7 @@ finish
 # 14. mimir query fails.
 begin "mimir query fails"
 make_fixture c14 conflict
-STUB_MIMIR_FAIL_LIST=1 SYNC_CHECK_CMD=true run_sync c14
+STUB_MIMIR_FAIL_LIST=1 run_sync c14
 expect "$CASE_NAME" "exit 1" is_equal "$RC" 1
 expect "$CASE_NAME" "names the query" contains "$ROOT/c14/err" "mimir query"
 expect "$CASE_NAME" "no create" lacks "$ROOT/c14/log/mimir.log" "create"
@@ -333,7 +333,7 @@ finish
 # 15. mimir create fails on a conflict.
 begin "conflict, task creation fails"
 make_fixture c15 conflict
-STUB_MIMIR_FAIL_CREATE=1 SYNC_CHECK_CMD=true run_sync c15
+STUB_MIMIR_FAIL_CREATE=1 run_sync c15
 expect "$CASE_NAME" "exit 1" is_equal "$RC" 1
 expect "$CASE_NAME" "error names the task" contains "$ROOT/c15/err" "conflict task"
 expect "$CASE_NAME" "worktree and temp dir removed" no_leftovers c15
@@ -344,76 +344,60 @@ begin "leftover branch, no PR"
 make_fixture c16 clean
 usha16=$(git -C "$ROOT/c16/upstream.git" rev-parse --short=8 main)
 git -C "$ROOT/c16/origin.git" branch "sync/upstream-$usha16" fleet
-SYNC_CHECK_CMD=true run_sync c16
+run_sync c16
 expect "$CASE_NAME" "exit 1" is_equal "$RC" 1
 expect "$CASE_NAME" "names the branch" contains "$ROOT/c16/err" "sync/upstream-$usha16"
 expect "$CASE_NAME" "no PR" lacks "$ROOT/c16/log/gh.log" "pr create"
 finish
 
-# 17. Build-style failure output reaches the PR body.
-begin "build failure output in the body"
-make_fixture c17 clean
-SYNC_CHECK_CMD='echo "./x.go:3: undefined: widget"; exit 1' run_sync c17
-expect "$CASE_NAME" "exit 3" is_equal "$RC" 3
-expect "$CASE_NAME" "body has the tail" contains "$ROOT/c17/log/body.md" "undefined: widget"
-finish
-
-# 18. The check command gets a stripped environment.
-begin "check environment is stripped"
-make_fixture c18 clean
-# shellcheck disable=SC2016  # the check command must expand in its own shell
-GH_TOKEN=secret SSH_AUTH_SOCK=/x SYNC_CHECK_CMD='test -z "${GH_TOKEN:-}" && test -z "${SSH_AUTH_SOCK:-}"' run_sync c18
-expect "$CASE_NAME" "checks pass" contains "$ROOT/c18/log/body.md" "Result: pass"
-expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
-finish
-
-# 19. Error path after the worktree exists cleans up.
+# 17. Error path after the worktree exists cleans up.
 begin "PR creation fails"
 make_fixture c19 clean
-STUB_GH_FAIL_CREATE=1 SYNC_CHECK_CMD=true run_sync c19
+STUB_GH_FAIL_CREATE=1 run_sync c19
 expect "$CASE_NAME" "exit 1" is_equal "$RC" 1
 expect "$CASE_NAME" "worktree and temp dir removed" no_leftovers c19
 finish
 
-# 20. A check cannot plant a hook that fires on the job's push.
-begin "check cannot plant a push hook"
-make_fixture c20 clean
-# The check command records that it ran, then plants a pre-push hook that writes GH_TOKEN.
-cat >"$ROOT/c20/plant.sh" <<EOF
-echo ran >"$ROOT/c20/mark"
-d=\$(git rev-parse --git-common-dir) || exit 1
-mkdir -p "\$d/hooks"
-printf '#!/bin/sh\nprintf %%s "\$GH_TOKEN" >"$ROOT/c20/stolen"\n' >"\$d/hooks/pre-push"
-chmod +x "\$d/hooks/pre-push"
-EOF
-plant="bash $ROOT/c20/plant.sh"
-GH_TOKEN=secret SYNC_CHECK_CMD="$plant" run_sync c20
-expect "$CASE_NAME" "the check ran" contains "$ROOT/c20/mark" "ran"
-expect "$CASE_NAME" "PR still opened" contains "$ROOT/c20/log/gh.log" "pr create"
-expect "$CASE_NAME" "no stolen token" test ! -e "$ROOT/c20/stolen"
-expect "$CASE_NAME" "no hook in the clone" test ! -e "$ROOT/c20/work/.git/hooks/pre-push"
-finish
-
-# 21. A hook already in the clone does not fire on the job's pushes.
-begin "existing clone hook does not fire"
-make_fixture c21 clean
-printf '#!/bin/sh\necho fired >"%s/fired"\n' "$ROOT/c21" >"$ROOT/c21/work/.git/hooks/pre-push"
-chmod +x "$ROOT/c21/work/.git/hooks/pre-push"
-SYNC_CHECK_CMD=true run_sync c21
-expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
-expect "$CASE_NAME" "branch pushed" is_equal "$(sync_branches c21)" 1
-expect "$CASE_NAME" "hook did not fire" test ! -e "$ROOT/c21/fired"
-finish
-
-# 22. Stale sync branches are named in a warning.
+# 18. Stale sync branches are named in a warning.
 begin "stale sync branch warning"
 make_fixture c22 clean
 git -C "$ROOT/c22/origin.git" branch sync/upstream-11111111 fleet
 git -C "$ROOT/c22/origin.git" branch sync/upstream-22222222 fleet
-STUB_GH_HEADS=sync/upstream-22222222 SYNC_CHECK_CMD=true run_sync c22
+STUB_GH_HEADS=sync/upstream-22222222 run_sync c22
 expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
 expect "$CASE_NAME" "names the stale branch" contains "$ROOT/c22/err" "sync/upstream-11111111"
 expect "$CASE_NAME" "spares the open PR's branch" lacks "$ROOT/c22/err" "sync/upstream-22222222"
+finish
+
+# 19. The job runs no repository code.
+begin "no repository code runs"
+make_fixture c23 clean
+run_sync c23
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "PR opened" contains "$ROOT/c23/log/gh.log" "pr create"
+expect "$CASE_NAME" "no make marker" test ! -e "$ROOT/c23/marker-make"
+expect "$CASE_NAME" "no script marker" test ! -e "$ROOT/c23/marker-script"
+finish
+
+# 20. A stale branch left after fleet is up to date still warns.
+begin "stale branch after up to date"
+make_fixture c20 uptodate
+git -C "$ROOT/c20/origin.git" branch sync/upstream-33333333 fleet
+run_sync c20
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "prints up to date" contains "$ROOT/c20/out" "up to date"
+expect "$CASE_NAME" "names the stale branch" contains "$ROOT/c20/err" "sync/upstream-33333333"
+finish
+
+# 21. While a live conflict task exists, no branch is called stale.
+begin "no deletion advice during a conflict task"
+make_fixture c21 conflict
+git -C "$ROOT/c21/origin.git" branch sync/upstream-44444444 fleet
+STUB_MIMIR_LIST=CPA-55 run_sync c21
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "already pending" contains "$ROOT/c21/out" "already pending"
+expect "$CASE_NAME" "no stale warning" lacks "$ROOT/c21/err" "stale"
+expect "$CASE_NAME" "no delete advice" lacks "$ROOT/c21/err" "delete"
 finish
 
 echo
