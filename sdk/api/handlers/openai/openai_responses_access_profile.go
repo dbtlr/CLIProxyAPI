@@ -53,8 +53,11 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 }
 
 // callerProfile returns the access profile of the connection's caller, for a turn
-// that is not authenticated again.
+// that is not authenticated again. A nil handler has no config.
 func (h *OpenAIResponsesAPIHandler) callerProfile(c *gin.Context) accessprofile.Profile {
+	if h == nil {
+		return accessprofile.FromGin(c, nil)
+	}
 	return accessprofile.FromGin(c, h.CurrentConfig())
 }
 
@@ -108,7 +111,7 @@ func (h *OpenAIResponsesAPIHandler) newSteerModelCheck(c *gin.Context, codexResp
 // refuse returns the unknown model error for a response.steer frame it refuses. It
 // returns nil for every frame of an unrestricted caller without reading its model.
 func (s *steerModelCheck) refuse(payload []byte) *interfaces.ErrorMessage {
-	if s == nil || !json.Valid(payload) || ojson.GetBytesNoCopy(payload, "type").String() != "response.steer" {
+	if s == nil || ojson.GetBytesNoCopy(payload, "type").String() != "response.steer" || !json.Valid(payload) {
 		return nil
 	}
 	current := s.current()
