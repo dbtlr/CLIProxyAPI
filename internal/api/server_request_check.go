@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/accessprofile"
@@ -21,6 +22,17 @@ func (s *Server) requestCheckConfig() *config.SDKConfig {
 // way the request check cannot see. It must follow the route's authentication.
 func (s *Server) restrictedRouteGuard() gin.HandlerFunc {
 	return accessprofile.RefuseRestricted(s.requestCheckConfig)
+}
+
+// homeGeminiModelAllowed reports whether the caller's access profile allows the model
+// of a home Gemini model entry. A model outside the profile is answered as a missing
+// one.
+func (s *Server) homeGeminiModelAllowed(c *gin.Context, entry homeModelEntry) bool {
+	var sdkCfg *config.SDKConfig
+	if cfg := s.getConfig(); cfg != nil {
+		sdkCfg = &cfg.SDKConfig
+	}
+	return accessprofile.FromGin(c, sdkCfg).Allows(strings.TrimPrefix(strings.TrimSpace(entry.id), "models/"))
 }
 
 // refuseCodexAlphaSearch applies the request check to a Codex alpha search, which
