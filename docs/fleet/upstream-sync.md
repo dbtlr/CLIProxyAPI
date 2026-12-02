@@ -28,21 +28,32 @@ those commits. The next sync then conflicts on changes that are already present.
 
 ## Audit checklist
 
-Check each item against the contract in
-[`internal/accessprofile/doc.go`](../../internal/accessprofile/doc.go). For each
+Read these parts of [`internal/accessprofile/doc.go`](../../internal/accessprofile/doc.go)
+first: "Where the check applies", the list of request-body members the check
+reads, and "Some routes call a model in a way the check cannot see". For each
 finding, add request-check or catalog-filter coverage, or write down an exclusion.
 
-- [ ] New routes: every route upstream added that a client key can reach.
+- [ ] New routes that a client key can reach.
 - [ ] New execute, stream, or count paths, and new early returns, in
       `sdk/api/handlers`.
 - [ ] New model lists, model detail endpoints, and model references in catalogs.
 - [ ] Executor-side model substitution or fallback that can reach a model outside
       the caller's profile.
+- [ ] New request-body members that name a model and that the server forwards
+      upstream. The check reads only `models`, `fallbacks[].model`, and
+      `tools[].model`.
+- [ ] WebSocket turn or steering paths that bypass the shared execute functions.
+- [ ] Routes that issue a token or relay a call that the check cannot see, such as
+      the `/v1/live` and `/v1/realtime` routes.
+- [ ] Plugin host model functions.
+- [ ] Route defaults or alias mappings that change the routed model name.
 - [ ] Each finding has request-check or catalog-filter coverage, or a documented
       exclusion.
 
-The job lists the routes and handler files that upstream added in the PR body.
-The list is a starting point. It does not replace the audit.
+The job lists the routes that upstream added in the PR body (every added line in a
+non-test Go file under `internal/api` or `sdk` that registers a route), and the new
+handler files. The PR body links to this checklist and does not repeat it. The list
+is a starting point. It does not replace the audit.
 
 ## Known flaky upstream tests
 
@@ -68,33 +79,51 @@ runs from a clone of the fork with the remotes `origin` and `upstream`. One run:
 
 1. Fetches both remotes and fast-forwards the mirrors.
 2. Stops when `fleet` already contains upstream `main`.
-3. Stops when a PR or task for the same upstream commit is already open.
+3. Stops when a sync is already pending: any open PR against `fleet` from a
+   `sync/upstream-*` branch, or any live task in the CPA project whose title
+   contains `fleet conflicts with upstream main`. The rule does not depend on the
+   upstream commit, so an upstream that moves again does not open a second PR or
+   task. A failed `gh` or `mimir` query stops the run with exit 1 before any write.
+   When `origin` already has the branch `sync/upstream-<sha>` and no open PR uses
+   it, the run stops with exit 1 and names the branch. Delete the branch or open
+   its PR.
 4. Trial-merges upstream `main` into `origin/fleet` in a temporary worktree.
 5. Opens a draft PR from `sync/upstream-<sha>`, or files a task on a conflict.
 
 | Output | Exit code | Meaning |
 | --- | --- | --- |
 | `up to date` | 0 | `fleet` contains upstream `main`. |
-| `already pending` | 0 | An open PR or task exists for this upstream commit. |
+| `already pending: ...` | 0 | An open sync PR or a live conflict task exists. The text names it. |
 | `opened` | 0 | The PR is open and the checks passed. |
 | `opened` | 3 | The PR is open and the checks failed. |
 | `conflict` | 2 | The merge conflicts. The job filed a task. |
-| (error text) | 1 | The run failed. Read the message on stderr. |
+| (error text) | 1 | The run failed, a query failed, or a leftover branch exists. Read stderr. |
+
+A refused mirror push is not an error. The job prints a warning on stderr and
+continues.
 
 The PR body states the upstream range and commit count, the check result with the
-failing lines, the routes and handler files that upstream added, and the audit
-checklist.
+failing lines (or the last 60 lines of the log when none match), the routes
+and handler files that upstream added, and a link to the audit checklist.
 
 Environment overrides:
 
 | Variable | Default | Use |
 | --- | --- | --- |
-| `GIT_BIN` | `git` | Git command. |
 | `GH_BIN` | `gh` | GitHub CLI command. |
 | `MIMIR_BIN` | `mimir` | Task CLI command. |
 | `ORIGIN_REPO` | `dbtlr/CLIProxyAPI` | The fork, as `owner/name`. |
 | `CPA_PARENT` | `CPA-10` | Parent of the conflict task. |
+| `MIMIR_SCOPE` | key part of `CPA_PARENT` | Project the pending query reads. The job passes it, so the clone needs no binding. |
 | `SYNC_CHECK_CMD` | `go build ./... && go vet ./... && go test ./...` | Checks run in the merge worktree. |
+
+The check command runs upstream code before anyone audits it, on a host that
+holds credentials. The job runs it with `env -i` and passes only `PATH`, a
+temporary `HOME` and `TMPDIR`, the Go settings (`GOPATH`, `GOMODCACHE`, `GOCACHE`,
+`GOFLAGS`, `GOTOOLCHAIN`), and the `MISE_*` variables. It sees no `GH_TOKEN`,
+`GITHUB_TOKEN`, `SSH_AUTH_SOCK`, or `OP_*` variable. Residual risk: a process of
+the same user can still read files under the real home directory. Run the job as a
+user that holds only the credentials it needs.
 
 `--dry-run` fetches, trial-merges, and runs the checks. It pushes nothing and runs
 no write command for gh or mimir. It prints what it would do.

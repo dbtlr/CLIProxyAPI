@@ -8,22 +8,24 @@
 #   2. Fast-forwards the fork mirrors: upstream/main -> origin main and
 #      upstream/dev -> origin dev. Never forces; a refusal is a warning.
 #   3. Prints "up to date" and exits 0 when upstream/main is already in origin/fleet.
-#   4. Prints "already pending" and exits 0 when an open PR for sync/upstream-<sha>
-#      or an open task that mentions <sha> exists.
+#   4. Prints "already pending" and exits 0 when any open PR against fleet has a head
+#      branch sync/upstream-*, or any live task in the CPA project is titled
+#      "fleet conflicts with upstream main ...". A failed query exits 1 before any write.
+#      Exits 1 when origin already has the leftover branch sync/upstream-<sha>.
 #   5. Trial-merges upstream/main into origin/fleet (merge commit) in a temporary
 #      worktree that is always removed on exit.
 #   6. On conflict: files a task, prints "conflict", exits 2.
-#   7. On a clean merge: runs the checks, pushes sync/upstream-<sha>, opens a draft
+#   7. On a clean merge: runs the checks (with a stripped environment), pushes sync/upstream-<sha>, opens a draft
 #      PR against fleet, prints "opened". Exits 3 instead of 0 when the checks failed.
 #
 # Exit codes: 0 done or nothing to do, 1 error, 2 conflict, 3 PR opened, checks failed.
 #
 # Environment:
-#   GIT_BIN         git command (default: git)
 #   GH_BIN          gh command (default: gh)
 #   MIMIR_BIN       mimir command (default: mimir)
 #   ORIGIN_REPO     owner/name of the fork on GitHub (default: dbtlr/CLIProxyAPI)
 #   CPA_PARENT      parent task id for conflict tasks (default: CPA-10)
+#   MIMIR_SCOPE     mimir project key for the pending query (default: key part of CPA_PARENT)
 #   SYNC_CHECK_CMD  check command run in the merge worktree
 #                   (default: go build ./... && go vet ./... && go test ./...)
 #
@@ -34,11 +36,11 @@
 
 set -euo pipefail
 
-GIT_BIN=${GIT_BIN:-git}
 GH_BIN=${GH_BIN:-gh}
 MIMIR_BIN=${MIMIR_BIN:-mimir}
 ORIGIN_REPO=${ORIGIN_REPO:-dbtlr/CLIProxyAPI}
 CPA_PARENT=${CPA_PARENT:-CPA-10}
+MIMIR_SCOPE=${MIMIR_SCOPE:-${CPA_PARENT%%-*}}
 SYNC_CHECK_CMD=${SYNC_CHECK_CMD:-go build ./... && go vet ./... && go test ./...}
 
 DRY_RUN=0
@@ -50,7 +52,7 @@ usage() {
 
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
-g() { "$GIT_BIN" "$@"; }
+g() { git "$@"; }
 
 for arg in "$@"; do
   case "$arg" in
@@ -85,27 +87,44 @@ mirror_branch() {
     echo "dry-run: would push upstream/$name to origin $name"
     return 0
   fi
-  if ! g push origin "refs/remotes/upstream/$name:refs/heads/$name" >/dev/null 2>&1; then
+  if ! g push origin "refs/remotes/upstream/$name:refs/heads/$name" >/dev/null; then
     warn "origin $name was not fast-forwarded to upstream/$name (diverged or push refused); continuing"
   fi
 }
 
-# Print the audit checklist. docs/fleet/upstream-sync.md carries the same list.
-audit_checklist() {
-  cat <<'EOF'
-- [ ] New routes: every route upstream added that a client key can reach is checked against `internal/accessprofile/doc.go`.
-- [ ] New execute, stream, or count paths, and new early returns, in `sdk/api/handlers` run the request check.
-- [ ] New model lists, model detail endpoints, and model references in catalogs go through the catalog filter.
-- [ ] Executor-side model substitution or fallback cannot reach a model outside the caller's profile.
-- [ ] Each finding has request-check or catalog-filter coverage, or a documented exclusion.
-EOF
+# Print the value of one Go setting: the caller's variable, else what go reports.
+go_setting() {
+  if [ -n "${!1:-}" ]; then
+    printf '%s' "${!1}"
+  elif command -v go >/dev/null 2>&1; then
+    go env "$1" 2>/dev/null || true
+  fi
+}
+
+# Run the check command in the merge worktree with a stripped environment. The command
+# runs upstream code before any audit, so it gets no tokens, keys, or agent sockets.
+# HOME is a temporary directory; Go and mise settings pass through so the build works.
+run_checks() {
+  local name value
+  local envargs=("PATH=$PATH" "HOME=$TMP_ROOT/home" "TMPDIR=$TMP_ROOT/tmp")
+  mkdir -p "$TMP_ROOT/home" "$TMP_ROOT/tmp"
+  for name in GOPATH GOMODCACHE GOCACHE; do
+    value=$(go_setting "$name")
+    if [ -n "$value" ]; then envargs+=("$name=$value"); fi
+  done
+  for name in GOFLAGS GOTOOLCHAIN $(env | sed -n 's/^\(MISE_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    if [ -n "${!name:-}" ]; then envargs+=("$name=${!name}"); fi
+  done
+  (cd "$WORKTREE" && env -i "${envargs[@]}" bash -c "$SYNC_CHECK_CMD")
 }
 
 # Build the PR body into the file named by $1.
 write_body() {
   local out=$1 routes files
-  routes=$(g diff "$BASE..upstream/main" -- internal/api/server_routes.go 2>/dev/null |
-    grep -E '^\+[^+]' | grep -E '\.(GET|POST|PUT|PATCH|DELETE|Any|Handle)\(' || true)
+  routes=$(g diff --unified=0 "$BASE..upstream/main" -- internal/api sdk 2>/dev/null |
+    awk '/^\+\+\+ / { file = substr($2, 3); next }
+      /^\+/ && file ~ /\.go$/ && file !~ /_test\.go$/ && /\.(GET|POST|PUT|PATCH|DELETE|Any|Handle)\(/ {
+        print file ": " substr($0, 2) }')
   files=$(g diff --name-only --diff-filter=A "$BASE..upstream/main" -- sdk/api/handlers internal/api 2>/dev/null |
     grep -E '\.go$' | grep -v -E '_test\.go$' || true)
   {
@@ -126,7 +145,12 @@ write_body() {
       echo "Result: fail"
       echo
       echo '```'
-      grep -E '^(--- FAIL|FAIL|panic)' "$CHECK_LOG" | head -n 60 || true
+      failing=$(grep -E '^(--- FAIL|FAIL|panic)' "$CHECK_LOG" | head -n 60 || true)
+      if [ -n "$failing" ]; then
+        printf '%s\n' "$failing"
+      else
+        tail -n 60 "$CHECK_LOG"
+      fi
       echo '```'
       echo
       echo "Rerun a failing test alone and on the upstream commit before blaming the merge."
@@ -150,11 +174,9 @@ write_body() {
       echo "none"
     fi
     echo
-    echo "## Audit checklist"
+    echo "## Audit"
     echo
-    audit_checklist
-    echo
-    echo "Policy: docs/fleet/upstream-sync.md"
+    echo "Work through the audit checklist: docs/fleet/upstream-sync.md#audit-checklist"
   } >"$out"
 }
 
@@ -179,12 +201,21 @@ fi
 # 4. Already pending?
 SHA=$(g rev-parse --short=8 upstream/main)
 BRANCH="sync/upstream-$SHA"
-pending_pr=$("$GH_BIN" pr list --repo "$ORIGIN_REPO" --head "$BRANCH" --state open \
-  --json number --jq '.[].number' 2>/dev/null || true)
-pending_task=$("$MIMIR_BIN" search "$SHA" -f ids 2>/dev/null || true)
-if [ -n "$pending_pr" ] || [ -n "$pending_task" ]; then
-  echo "already pending"
+pending_prs=$("$GH_BIN" pr list --repo "$ORIGIN_REPO" --base fleet --state open \
+  --json headRefName --jq '.[].headRefName') || die "gh query for open PRs against fleet failed; nothing was written"
+pending_pr=$(printf '%s\n' "$pending_prs" | grep '^sync/upstream-' || true)
+pending_task=$("$MIMIR_BIN" list -s "$MIMIR_SCOPE" -q "fleet conflicts with upstream main" -f ids) ||
+  die "mimir query for open conflict tasks failed; nothing was written"
+if [ -n "$pending_pr" ]; then
+  echo "already pending: open PR from $(printf '%s' "$pending_pr" | head -n 1)"
   exit 0
+fi
+if [ -n "$pending_task" ]; then
+  echo "already pending: open conflict task $(printf '%s' "$pending_task" | head -n 1)"
+  exit 0
+fi
+if g rev-parse --verify --quiet "refs/remotes/origin/$BRANCH" >/dev/null; then
+  die "origin already has $BRANCH but no open PR uses it; delete the branch or open its PR"
 fi
 
 # 5. Trial merge in a temporary worktree.
@@ -215,7 +246,7 @@ Next step: resolve on a branch per docs/fleet/upstream-sync.md."
   else
     "$MIMIR_BIN" create task "fleet conflicts with upstream main $SHA" \
       --parent "$CPA_PARENT" --desc "$desc" >/dev/null ||
-      warn "could not file the conflict task"
+      die "could not file the conflict task"
   fi
   echo "conflict"
   exit 2
@@ -224,7 +255,7 @@ fi
 # 7. Clean merge: run the checks without stopping on failure.
 CHECK_LOG="$TMP_ROOT/check.log"
 CHECK_OK=1
-if ! (cd "$WORKTREE" && bash -c "$SYNC_CHECK_CMD") >"$CHECK_LOG" 2>&1; then
+if ! run_checks >"$CHECK_LOG" 2>&1; then
   CHECK_OK=0
 fi
 
@@ -238,7 +269,7 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "dry-run: PR body follows"
   cat "$BODY"
 else
-  g -C "$WORKTREE" push origin "HEAD:refs/heads/$BRANCH" >/dev/null 2>&1 ||
+  g -C "$WORKTREE" push origin "HEAD:refs/heads/$BRANCH" >/dev/null ||
     die "could not push $BRANCH to origin"
   "$GH_BIN" pr create --repo "$ORIGIN_REPO" --base fleet --head "$BRANCH" --draft \
     --title "$TITLE" --body-file "$BODY" >/dev/null ||

@@ -45,10 +45,15 @@ make_stubs() {
 #!/usr/bin/env bash
 echo "$*" >>"$STUB_LOG/gh.log"
 if [ "$1 $2" = "pr list" ]; then
-  [ -n "${STUB_GH_PENDING:-}" ] && echo "$STUB_GH_PENDING"
+  [ -n "${STUB_GH_FAIL_LIST:-}" ] && exit 1
+  # Answer only the query the script must make: open PRs against fleet.
+  case " $* " in *" --base fleet "*) ;; *) exit 0 ;; esac
+  case " $* " in *" --state open "*) ;; *) exit 0 ;; esac
+  [ -n "${STUB_GH_HEADS:-}" ] && printf '%s\n' "$STUB_GH_HEADS"
   exit 0
 fi
 if [ "$1 $2" = "pr create" ]; then
+  [ -n "${STUB_GH_FAIL_CREATE:-}" ] && exit 1
   while [ $# -gt 0 ]; do
     if [ "$1" = "--body-file" ]; then cp "$2" "$STUB_LOG/body.md"; fi
     shift
@@ -59,9 +64,13 @@ EOF
   cat >"$dir/mimir" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$STUB_LOG/mimir.log"
-if [ "$1" = "search" ]; then
-  [ -n "${STUB_MIMIR_SEARCH:-}" ] && echo "$STUB_MIMIR_SEARCH"
+if [ "$1" = "list" ]; then
+  [ -n "${STUB_MIMIR_FAIL_LIST:-}" ] && exit 1
+  [ -n "${STUB_MIMIR_LIST:-}" ] && echo "$STUB_MIMIR_LIST"
   exit 0
+fi
+if [ "$1 $2" = "create task" ]; then
+  [ -n "${STUB_MIMIR_FAIL_CREATE:-}" ] && exit 1
 fi
 exit 0
 EOF
@@ -80,7 +89,7 @@ commit_file() {
 # Variants: uptodate, clean, conflict.
 make_fixture() {
   local name=$1 variant=$2 d="$ROOT/$1" seed
-  mkdir -p "$d/log"
+  mkdir -p "$d/log" "$d/tmp"
   git init -q --bare -b main "$d/upstream.git"
   git init -q --bare -b main "$d/origin.git"
   seed="$d/seed"
@@ -116,6 +125,10 @@ r.POST("/v1/newroute", h)' "upstream adds a route"
   esac
   if [ "$variant" != uptodate ]; then
     git -C "$seed" push -q "$d/upstream.git" main:main
+    # upstream dev moves too, so the dev mirror assertion can fail.
+    git -C "$seed" checkout -q -b devwork
+    commit_file "$seed" dev-only.txt 'dev' "upstream dev moves"
+    git -C "$seed" push -q "$d/upstream.git" devwork:dev
   fi
   git clone -q "$d/origin.git" "$d/work"
   git -C "$d/work" remote add upstream "$d/upstream.git"
@@ -132,10 +145,16 @@ run_sync() {
   RC=0
   (
     cd "$d/work"
-    STUB_LOG="$d/log" GH_BIN="$d/stubs/gh" MIMIR_BIN="$d/stubs/mimir" \
+    TMPDIR="$d/tmp" STUB_LOG="$d/log" GH_BIN="$d/stubs/gh" MIMIR_BIN="$d/stubs/mimir" \
       ORIGIN_REPO=example/fork CPA_PARENT=CPA-10 \
       bash "$SYNC" "$@" >"$d/out" 2>"$d/err"
   ) || RC=$?
+}
+
+sync_branches() { git -C "$ROOT/$1/origin.git" for-each-ref 'refs/heads/sync/*' | wc -l | tr -d ' '; }
+no_leftovers() {
+  [ "$(git -C "$ROOT/$1/work" worktree list | wc -l | tr -d ' ')" = 1 ] &&
+    [ -z "$(ls -A "$ROOT/$1/tmp")" ]
 }
 
 ref_of() { git -C "$ROOT/$1/$2" rev-parse --verify --quiet "$3" 2>/dev/null || echo none; }
@@ -154,21 +173,26 @@ finish
 # 2. Already pending: open PR.
 begin "already pending (open PR)"
 make_fixture c2 clean
-STUB_GH_PENDING=7 SYNC_CHECK_CMD=true run_sync c2
+STUB_GH_HEADS=$'feature/x\nsync/upstream-deadbeef' SYNC_CHECK_CMD=true run_sync c2
 expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
 expect "$CASE_NAME" "prints already pending" contains "$ROOT/c2/out" "already pending"
 expect "$CASE_NAME" "no gh create" lacks "$ROOT/c2/log/gh.log" "pr create"
 expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c2/log/mimir.log" "create"
+expect "$CASE_NAME" "a different sha's PR counts" contains "$ROOT/c2/out" "already pending: open PR"
+expect "$CASE_NAME" "queried open PRs against fleet" contains "$ROOT/c2/log/gh.log" "--base fleet"
+expect "$CASE_NAME" "no push" is_equal "$(sync_branches c2)" 0
 finish
 
 # 3. Already pending: open task.
 begin "already pending (open task)"
 make_fixture c3 clean
-STUB_MIMIR_SEARCH=CPA-99 SYNC_CHECK_CMD=true run_sync c3
+STUB_MIMIR_LIST=CPA-99 SYNC_CHECK_CMD=true run_sync c3
 expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
 expect "$CASE_NAME" "prints already pending" contains "$ROOT/c3/out" "already pending"
 expect "$CASE_NAME" "no gh create" lacks "$ROOT/c3/log/gh.log" "pr create"
-expect "$CASE_NAME" "searched by sha" contains "$ROOT/c3/log/mimir.log" "search"
+expect "$CASE_NAME" "names the task" contains "$ROOT/c3/out" "CPA-99"
+expect "$CASE_NAME" "scoped list" contains "$ROOT/c3/log/mimir.log" "list -s CPA"
+expect "$CASE_NAME" "no push" is_equal "$(sync_branches c3)" 0
 finish
 
 # 4. Conflict.
@@ -184,6 +208,8 @@ expect "$CASE_NAME" "task has the parent" contains "$ROOT/c4/log/mimir.log" "--p
 expect "$CASE_NAME" "no branch pushed" is_equal \
   "$(git -C "$ROOT/c4/origin.git" for-each-ref 'refs/heads/sync/*' | wc -l | tr -d ' ')" 0
 expect "$CASE_NAME" "no gh create" lacks "$ROOT/c4/log/gh.log" "pr create"
+expect "$CASE_NAME" "pending query is scoped" contains "$ROOT/c4/log/mimir.log" "list -s CPA"
+expect "$CASE_NAME" "worktree and temp dir removed" no_leftovers c4
 finish
 
 # 5. Clean merge.
@@ -205,7 +231,7 @@ expect "$CASE_NAME" "body lists the new route" contains "$ROOT/c5/log/body.md" '
 expect "$CASE_NAME" "body lists the new handler" contains "$ROOT/c5/log/body.md" 'sdk/api/handlers/newhandler.go'
 expect "$CASE_NAME" "body says pass" contains "$ROOT/c5/log/body.md" 'Result: pass'
 expect "$CASE_NAME" "body names the merge-commit rule" contains "$ROOT/c5/log/body.md" 'merge commit'
-expect "$CASE_NAME" "body has the checklist" contains "$ROOT/c5/log/body.md" 'Audit checklist'
+expect "$CASE_NAME" "body links the checklist" contains "$ROOT/c5/log/body.md" 'docs/fleet/upstream-sync.md#audit-checklist'
 expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c5/log/mimir.log" "create"
 expect "$CASE_NAME" "worktree removed" is_equal \
   "$(git -C "$ROOT/c5/work" worktree list | wc -l | tr -d ' ')" 1
@@ -265,6 +291,88 @@ make_fixture c10 conflict
 SYNC_CHECK_CMD=true run_sync c10 --dry-run
 expect "$CASE_NAME" "exit 2" is_equal "$RC" 2
 expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c10/log/mimir.log" "create"
+finish
+
+# 11. Pending because a different sha's sync PR is open (upstream moved on).
+begin "pending, different sha"
+make_fixture c11 clean
+STUB_GH_HEADS=sync/upstream-00000000 SYNC_CHECK_CMD=true run_sync c11
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "already pending" contains "$ROOT/c11/out" "already pending"
+expect "$CASE_NAME" "no writes" is_equal "$(sync_branches c11)$(grep -c 'pr create' "$ROOT/c11/log/gh.log" || true)" 00
+finish
+
+# 12. Pending because a live conflict task exists.
+begin "pending, conflict task for another sha"
+make_fixture c12 conflict
+STUB_MIMIR_LIST=CPA-77 SYNC_CHECK_CMD=true run_sync c12
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "already pending" contains "$ROOT/c12/out" "already pending"
+expect "$CASE_NAME" "no mimir create" lacks "$ROOT/c12/log/mimir.log" "create"
+finish
+
+# 13. gh query fails.
+begin "gh query fails"
+make_fixture c13 clean
+STUB_GH_FAIL_LIST=1 SYNC_CHECK_CMD=true run_sync c13
+expect "$CASE_NAME" "exit 1" is_equal "$RC" 1
+expect "$CASE_NAME" "names the query" contains "$ROOT/c13/err" "gh query"
+expect "$CASE_NAME" "no writes" is_equal "$(sync_branches c13)$(grep -c 'pr create' "$ROOT/c13/log/gh.log" || true)" 00
+finish
+
+# 14. mimir query fails.
+begin "mimir query fails"
+make_fixture c14 conflict
+STUB_MIMIR_FAIL_LIST=1 SYNC_CHECK_CMD=true run_sync c14
+expect "$CASE_NAME" "exit 1" is_equal "$RC" 1
+expect "$CASE_NAME" "names the query" contains "$ROOT/c14/err" "mimir query"
+expect "$CASE_NAME" "no create" lacks "$ROOT/c14/log/mimir.log" "create"
+expect "$CASE_NAME" "no writes" is_equal "$(sync_branches c14)" 0
+finish
+
+# 15. mimir create fails on a conflict.
+begin "conflict, task creation fails"
+make_fixture c15 conflict
+STUB_MIMIR_FAIL_CREATE=1 SYNC_CHECK_CMD=true run_sync c15
+expect "$CASE_NAME" "exit 1" is_equal "$RC" 1
+expect "$CASE_NAME" "error names the task" contains "$ROOT/c15/err" "conflict task"
+expect "$CASE_NAME" "worktree and temp dir removed" no_leftovers c15
+finish
+
+# 16. Leftover branch with no PR.
+begin "leftover branch, no PR"
+make_fixture c16 clean
+usha16=$(git -C "$ROOT/c16/upstream.git" rev-parse --short=8 main)
+git -C "$ROOT/c16/origin.git" branch "sync/upstream-$usha16" fleet
+SYNC_CHECK_CMD=true run_sync c16
+expect "$CASE_NAME" "exit 1" is_equal "$RC" 1
+expect "$CASE_NAME" "names the branch" contains "$ROOT/c16/err" "sync/upstream-$usha16"
+expect "$CASE_NAME" "no PR" lacks "$ROOT/c16/log/gh.log" "pr create"
+finish
+
+# 17. Build-style failure output reaches the PR body.
+begin "build failure output in the body"
+make_fixture c17 clean
+SYNC_CHECK_CMD='echo "./x.go:3: undefined: widget"; exit 1' run_sync c17
+expect "$CASE_NAME" "exit 3" is_equal "$RC" 3
+expect "$CASE_NAME" "body has the tail" contains "$ROOT/c17/log/body.md" "undefined: widget"
+finish
+
+# 18. The check command gets a stripped environment.
+begin "check environment is stripped"
+make_fixture c18 clean
+# shellcheck disable=SC2016  # the check command must expand in its own shell
+GH_TOKEN=secret SSH_AUTH_SOCK=/x SYNC_CHECK_CMD='test -z "${GH_TOKEN:-}" && test -z "${SSH_AUTH_SOCK:-}"' run_sync c18
+expect "$CASE_NAME" "checks pass" contains "$ROOT/c18/log/body.md" "Result: pass"
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+finish
+
+# 19. Error path after the worktree exists cleans up.
+begin "PR creation fails"
+make_fixture c19 clean
+STUB_GH_FAIL_CREATE=1 SYNC_CHECK_CMD=true run_sync c19
+expect "$CASE_NAME" "exit 1" is_equal "$RC" 1
+expect "$CASE_NAME" "worktree and temp dir removed" no_leftovers c19
 finish
 
 echo
