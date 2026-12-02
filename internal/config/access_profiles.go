@@ -149,6 +149,7 @@ func isDefaultAccessProfileName(name string) bool {
 
 // validateAccessProfilesNode checks the "Errors" rules of AccessProfile on the
 // config document before it is decoded. Messages name profiles and positions only.
+// The startup validation rejects a broken profiles block even in optional mode.
 func validateAccessProfilesNode(node *yaml.Node) error {
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
