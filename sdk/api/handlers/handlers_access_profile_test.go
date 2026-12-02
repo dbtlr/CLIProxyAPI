@@ -75,13 +75,24 @@ func TestWriteModelListFiltersAfterPluginInterceptor(t *testing.T) {
 
 func TestWriteModelListAnswersErrorForCatalogItCannotFilter(t *testing.T) {
 	handler := NewBaseAPIHandlers(accessProfileSnapshot(), nil)
-	handler.SetPluginHost(&accessProfileCatalogHost{body: `{"object":"list","Data":[{"id":"plugin-hidden"}]}`})
+	var completions []pluginapi.RequestCompletion
+	handler.SetPluginHost(&handlerInterceptorTestHost{
+		interceptResponse: func(context.Context, pluginapi.ResponseInterceptRequest) pluginapi.ResponseInterceptResponse {
+			return pluginapi.ResponseInterceptResponse{Body: []byte(`{"object":"list","Data":[{"id":"plugin-hidden"}]}`)}
+		},
+		completeRequest: func(_ context.Context, completion pluginapi.RequestCompletion) {
+			completions = append(completions, completion)
+		},
+	})
 	rr := writeModelList(handler, nil, "", []byte(`{"data":[]}`))
 	if rr.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d body = %s", rr.Code, rr.Body.String())
 	}
 	if ojson.GetBytes(rr.Body.Bytes(), "error.message").String() != "Invalid model catalog" {
 		t.Errorf("body = %s", rr.Body.String())
+	}
+	if len(completions) != 1 || completions[0].Outcome != pluginapi.RequestCompletionFailed || completions[0].StatusCode != http.StatusBadGateway || completions[0].Error == "" {
+		t.Errorf("plugin completions = %+v, want one failed 502", completions)
 	}
 }
 
