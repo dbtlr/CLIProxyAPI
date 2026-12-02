@@ -400,6 +400,97 @@ expect "$CASE_NAME" "no stale warning" lacks "$ROOT/c21/err" "stale"
 expect "$CASE_NAME" "no delete advice" lacks "$ROOT/c21/err" "delete"
 finish
 
+# 22. A clean merge records the upstream base inside the merge commit. No git hook runs.
+begin "clean merge records the upstream base"
+make_fixture c30 clean
+git -C "$ROOT/c30/upstream.git" tag v1.2.3 main
+mkdir -p "$ROOT/c30/work/.git/hooks"
+for hook in pre-commit commit-msg post-commit post-rewrite pre-merge-commit post-merge \
+  pre-push reference-transaction post-checkout; do
+  printf '#!/bin/sh\ntouch %s/marker-hook\n' "$ROOT/c30" >"$ROOT/c30/work/.git/hooks/$hook"
+  chmod +x "$ROOT/c30/work/.git/hooks/$hook"
+done
+run_sync c30
+branch="sync/upstream-$(git -C "$ROOT/c30/upstream.git" rev-parse --short=8 main)"
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "prints opened" contains "$ROOT/c30/out" "opened"
+expect "$CASE_NAME" "base file holds the tag" is_equal \
+  "$(git -C "$ROOT/c30/origin.git" show "refs/heads/$branch:scripts/fleet/upstream-base" 2>/dev/null)" v1.2.3
+parents=$(git -C "$ROOT/c30/origin.git" rev-list --parents -n 1 "refs/heads/$branch" | wc -w | tr -d ' ')
+expect "$CASE_NAME" "still one merge commit with two parents" is_equal "$parents" 3
+expect "$CASE_NAME" "merge parent is upstream main" is_equal \
+  "$(ref_of c30 origin.git "refs/heads/$branch^2")" "$(ref_of c30 upstream.git main)"
+expect "$CASE_NAME" "no hook ran" test ! -e "$ROOT/c30/marker-hook"
+expect "$CASE_NAME" "PR body names the base change" contains "$ROOT/c30/log/body.md" "scripts/fleet/upstream-base"
+finish
+
+# 23. With no v* tag upstream, the run warns and opens the PR without the file.
+begin "clean merge without an upstream tag"
+make_fixture c31 clean
+run_sync c31
+branch="sync/upstream-$(git -C "$ROOT/c31/upstream.git" rev-parse --short=8 main)"
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "prints opened" contains "$ROOT/c31/out" "opened"
+expect "$CASE_NAME" "warns" contains "$ROOT/c31/err" "no v* tag reaches upstream/main"
+expect "$CASE_NAME" "no base file" is_equal \
+  "$(ref_of c31 origin.git "refs/heads/$branch:scripts/fleet/upstream-base")" none
+finish
+
+# 24. A conflict task tells the resolver which base to record.
+begin "conflict task names the upstream base"
+make_fixture c32 conflict
+git -C "$ROOT/c32/upstream.git" tag v2.0.0 main
+run_sync c32
+expect "$CASE_NAME" "exit 2" is_equal "$RC" 2
+expect "$CASE_NAME" "task names the file" contains "$ROOT/c32/log/mimir.log" "scripts/fleet/upstream-base"
+expect "$CASE_NAME" "task names the tag" contains "$ROOT/c32/log/mimir.log" "v2.0.0"
+finish
+
+# set_fleet_base <name> <value>: commit scripts/fleet/upstream-base on origin's fleet.
+set_fleet_base() {
+  local d="$ROOT/$1"
+  git -C "$d/work" checkout -q -b setbase origin/fleet
+  commit_file "$d/work" scripts/fleet/upstream-base "$2" "record upstream base"
+  git -C "$d/work" push -q origin setbase:fleet
+  git -C "$d/work" checkout -q --detach
+  git -C "$d/work" fetch -q origin
+}
+
+# 25. An older recorded base is updated in the merge.
+begin "older upstream base is updated"
+make_fixture c33 clean
+git -C "$ROOT/c33/upstream.git" tag v1.2.3 main
+set_fleet_base c33 v1.0.0
+run_sync c33
+branch="sync/upstream-$(git -C "$ROOT/c33/upstream.git" rev-parse --short=8 main)"
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "base file updated" is_equal \
+  "$(git -C "$ROOT/c33/origin.git" show "refs/heads/$branch:scripts/fleet/upstream-base" 2>/dev/null)" v1.2.3
+finish
+
+# 26. A base that is already right leaves the merge a pure merge.
+begin "current upstream base leaves the merge alone"
+make_fixture c34 clean
+git -C "$ROOT/c34/upstream.git" tag v1.2.3 main
+set_fleet_base c34 v1.2.3
+run_sync c34
+branch="sync/upstream-$(git -C "$ROOT/c34/upstream.git" rev-parse --short=8 main)"
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "merge does not touch the base file" is_equal \
+  "$(git -C "$ROOT/c34/origin.git" diff --name-only "refs/heads/$branch^1" "refs/heads/$branch" -- scripts/fleet/upstream-base)" ""
+expect "$CASE_NAME" "PR body has no base note" lacks "$ROOT/c34/log/body.md" "also sets"
+finish
+
+# 27. A dry run shows the base it would record and pushes nothing.
+begin "dry run shows the upstream base"
+make_fixture c35 clean
+git -C "$ROOT/c35/upstream.git" tag v1.2.3 main
+run_sync c35 --dry-run
+expect "$CASE_NAME" "exit 0" is_equal "$RC" 0
+expect "$CASE_NAME" "output names the base" contains "$ROOT/c35/out" "to \`v1.2.3\`"
+expect "$CASE_NAME" "no branch pushed" is_equal "$(sync_branches c35)" 0
+finish
+
 echo
 if [ "$FAILS" -gt 0 ]; then
   echo "$FAILS check(s) failed across $CASES cases"
