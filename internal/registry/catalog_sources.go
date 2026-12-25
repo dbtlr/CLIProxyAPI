@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 
 	"github.com/MoeForge/moego/json"
 	log "github.com/sirupsen/logrus"
@@ -62,22 +61,7 @@ func (u *catalogUpdater) configure(ctx context.Context, source string) {
 		return
 	}
 	generation := u.generation
-	go func() {
-		u.refresh(refreshCtx, source, generation)
-		if source == embeddedCatalogSource {
-			return
-		}
-		ticker := time.NewTicker(ModelsRefreshInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-refreshCtx.Done():
-				return
-			case <-ticker.C:
-				u.refresh(refreshCtx, source, generation)
-			}
-		}
-	}()
+	go u.runRefreshLoop(refreshCtx, source, generation)
 }
 
 // CatalogSourceStatus reports the outcome of refreshing a single model catalog.
@@ -99,7 +83,9 @@ type CatalogRefreshResult struct {
 	ChangedProviders []string                       `json:"changed_providers"`
 }
 
-func (u *catalogUpdater) refresh(ctx context.Context, source string, generation uint64) {
+// refresh reports whether the catalog is current for generation: either this call
+// published it or a newer request already did.
+func (u *catalogUpdater) refresh(ctx context.Context, source string, generation uint64) bool {
 	u.mu.Lock()
 	u.requestSeq++
 	seq := u.requestSeq
@@ -110,12 +96,16 @@ func (u *catalogUpdater) refresh(ctx context.Context, source string, generation 
 		if ctx.Err() == nil {
 			log.Warn("model catalog refresh failed; keeping last valid catalog")
 		}
-		return
+		return false
 	}
 	u.mu.Lock()
-	if generation != u.generation || seq <= u.publishedSeq || ctx.Err() != nil {
+	if generation != u.generation || ctx.Err() != nil {
 		u.mu.Unlock()
-		return
+		return false
+	}
+	if seq <= u.publishedSeq {
+		u.mu.Unlock()
+		return true
 	}
 	changed, errPublish := u.publish(data)
 	if errPublish == nil {
@@ -124,9 +114,10 @@ func (u *catalogUpdater) refresh(ctx context.Context, source string, generation 
 	u.mu.Unlock()
 	if errPublish != nil {
 		log.Warn("model catalog rejected; keeping last valid catalog")
-		return
+		return false
 	}
 	notifyModelRefresh(changed)
+	return true
 }
 
 func (u *catalogUpdater) refreshOnDemand(ctx context.Context, fallbackSource string, defaultURLs []string) (CatalogSourceStatus, error) {
