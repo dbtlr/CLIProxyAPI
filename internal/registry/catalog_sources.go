@@ -83,8 +83,9 @@ type CatalogRefreshResult struct {
 	ChangedProviders []string                       `json:"changed_providers"`
 }
 
-// refresh reports whether the catalog is current for generation: either this call
-// published it or a newer request already did.
+// refresh reports whether this call fetched a valid catalog that was published
+// or already superseded by a newer publication. It returns false when its own
+// fetch or publish fails, even if a newer request has published.
 func (u *catalogUpdater) refresh(ctx context.Context, source string, generation uint64) bool {
 	u.mu.Lock()
 	u.requestSeq++

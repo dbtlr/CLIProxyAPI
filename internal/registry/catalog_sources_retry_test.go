@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,11 +21,7 @@ var catalogBackoffSchedule = []time.Duration{
 	2 * time.Minute,
 	4 * time.Minute,
 	8 * time.Minute,
-	16 * time.Minute,
-	32 * time.Minute,
-	64 * time.Minute,
-	128 * time.Minute,
-	3 * time.Hour,
+	15 * time.Minute,
 }
 
 // recordCatalogWaits returns a wait callback that records each delay without
@@ -104,9 +101,9 @@ func TestCatalogRetryBackoffSchedule(t *testing.T) {
 	}
 	want := slices.Concat(
 		catalogBackoffSchedule,
-		[]time.Duration{3 * time.Hour, 3 * time.Hour, 3 * time.Hour}, // The outage stays at the cap.
-		[]time.Duration{3 * time.Hour, 3 * time.Hour},                // Steady state after each success.
-		[]time.Duration{15 * time.Second, 30 * time.Second},          // The new outage starts fresh.
+		[]time.Duration{15 * time.Minute, 15 * time.Minute, 15 * time.Minute}, // The outage stays at the cap.
+		[]time.Duration{3 * time.Hour, 3 * time.Hour},                         // Steady state after each success.
+		[]time.Duration{15 * time.Second, 30 * time.Second},                   // The new outage starts fresh.
 	)
 	wait, delays := recordCatalogWaits(len(want))
 
@@ -413,14 +410,93 @@ func TestNextCatalogRefreshDelayBounds(t *testing.T) {
 		{"zero interval after success", 0, true, 0, ModelsRefreshInterval, 0},
 		{"negative interval after failure", 0, false, -time.Second, 15 * time.Second, 15 * time.Second},
 		{"interval below initial delay", 0, false, time.Second, time.Second, time.Second},
-		{"half of interval doubles to the cap", 90 * time.Minute, false, 3 * time.Hour, 3 * time.Hour, 3 * time.Hour},
-		{"doubling would overflow", maxDelay/2 + 1, false, maxDelay, maxDelay, maxDelay},
+		{"half of retry cap doubles to the cap", 7*time.Minute + 30*time.Second, false, 3 * time.Hour, 15 * time.Minute, 15 * time.Minute},
+		{"interval below retry cap bounds retries", 4 * time.Minute, false, 5 * time.Minute, 5 * time.Minute, 5 * time.Minute},
+		{"doubling would overflow", maxDelay/2 + 1, false, maxDelay, 15 * time.Minute, 15 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			delay, retry := nextCatalogRefreshDelay(tc.retryDelay, tc.ok, tc.steady)
 			if delay != tc.wantDelay || retry != tc.wantRetry {
 				t.Fatalf("got delay %s, retry %s; want %s, %s", delay, retry, tc.wantDelay, tc.wantRetry)
 			}
+		})
+	}
+}
+
+func TestCatalogRetryResetsAfterOnDemandSuccessDuringWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		at := make(chan time.Duration, 64)
+		var down atomic.Bool
+		down.Store(true)
+		u := &catalogUpdater{
+			fetch: func(context.Context, string) ([]byte, error) {
+				at <- time.Since(start)
+				if down.Load() {
+					return nil, errCatalogUnavailable
+				}
+				return []byte("ok"), nil
+			},
+			publish: func([]byte) ([]string, error) { return nil, nil },
+		}
+		u.configure(t.Context(), "remote")
+
+		// Drive the first outage well past the 15m retry cap.
+		time.Sleep(40 * time.Minute)
+		down.Store(false)
+		status, err := u.refreshOnDemand(t.Context(), "remote", nil)
+		if err != nil || !status.Refreshed {
+			t.Fatalf("on-demand refresh = %+v, err = %v", status, err)
+		}
+
+		// A second outage starts before the next scheduled loop attempt.
+		down.Store(true)
+		for len(at) > 0 {
+			<-at
+		}
+		first, second, third := <-at, <-at, <-at
+		if gap1 := second - first; gap1 != catalogInitialRetryDelay {
+			t.Fatalf("first retry gap after on-demand success = %s, want %s (attempts at %s, %s)", gap1, catalogInitialRetryDelay, first, second)
+		}
+		if gap2 := third - second; gap2 != 2*catalogInitialRetryDelay {
+			t.Fatalf("second retry gap = %s, want %s (attempts at %s, %s)", gap2, 2*catalogInitialRetryDelay, second, third)
+		}
+	})
+}
+
+func TestCatalogRetryBoundsLongOutageRecovery(t *testing.T) {
+	for _, outageEnd := range []time.Duration{
+		63 * time.Second,
+		60 * time.Minute,
+		130 * time.Minute,
+		179 * time.Minute,
+		5 * time.Hour,
+	} {
+		t.Run(outageEnd.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				published := make(chan time.Duration, 1)
+				u := &catalogUpdater{
+					fetch: func(context.Context, string) ([]byte, error) {
+						if time.Since(start) < outageEnd {
+							return nil, errCatalogUnavailable
+						}
+						return []byte("ok"), nil
+					},
+					publish: func([]byte) ([]string, error) {
+						select {
+						case published <- time.Since(start):
+						default:
+						}
+						return nil, nil
+					},
+				}
+				u.configure(t.Context(), "remote")
+				recoveredAt := <-published
+				if lag := recoveredAt - outageEnd; lag < 0 || lag > catalogMaxRetryDelay {
+					t.Fatalf("outage ended at %s, recovered at %s (lag %s > %s)", outageEnd, recoveredAt, lag, catalogMaxRetryDelay)
+				}
+			})
 		})
 	}
 }
